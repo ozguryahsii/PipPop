@@ -1,0 +1,1586 @@
+//! The PipPop engine: contacts, sessions, groups, history.
+//!
+//! The engine never touches the network. Every operation takes the current
+//! time and returns [`Packet`]s; the app hands those to the mesh
+//! [`Router`](crate::mesh::Router) (and later to Bluetooth, Wi-Fi or Tor). Every
+//! packet the router sees for the first time is offered to
+//! [`Engine::receive`], which silently ignores packets that are not ours.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+use vodozemac::Curve25519PublicKey;
+use vodozemac::megolm::{
+    GroupSession, GroupSessionPickle, InboundGroupSession, InboundGroupSessionPickle,
+    MegolmMessage, SessionConfig as MegolmConfig, SessionKey,
+};
+use vodozemac::olm::{OlmMessage, Session, SessionConfig, SessionPickle};
+use zeroize::Zeroizing;
+
+use crate::attachment::{self, Assembler, AttachmentId, AttachmentManifest, EncryptedChunk};
+use crate::envelope::{self, DEFAULT_TTL_SECS, MAX_TTL_SECS, Packet};
+use crate::error::{Error, Result};
+use crate::identity::{ContactCard, Identity, IdentityState, Token};
+use crate::protocol::*;
+use crate::util::{from_hex, hex, random_array, sha256};
+
+/// Sessions kept per contact (more than one exists briefly when both sides
+/// start a conversation at the same moment).
+const MAX_SESSIONS_PER_CONTACT: usize = 3;
+const GROUP_ROTATE_AFTER_MESSAGES: u32 = 100;
+const GROUP_ROTATE_AFTER_SECS: u64 = 7 * 24 * 3600;
+const MAX_PENDING: usize = 1000;
+/// About 12 MB of chunks that arrived before their manifest.
+const MAX_ORPHAN_CHUNKS: usize = 400;
+const STATE_VERSION: u32 = 1;
+
+// ───────────────────────────── public types ─────────────────────────────
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Conversation {
+    Direct(Token),
+    Group(String),
+}
+
+impl Conversation {
+    fn key(&self) -> String {
+        match self {
+            Conversation::Direct(t) => format!("d:{t}"),
+            Conversation::Group(g) => format!("g:{g}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContactStatus {
+    /// Added by us (scanned/pasted their card) or accepted.
+    Accepted,
+    /// They messaged us first; waiting for the user to accept or block.
+    Request,
+    /// Known only because we share a group.
+    GroupOnly,
+    Blocked,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ContactInfo {
+    pub token: Token,
+    pub nickname: String,
+    pub status: ContactStatus,
+    pub card: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GroupInfo {
+    pub id: String,
+    pub name: String,
+    pub admin: Token,
+    pub members: Vec<Token>,
+    pub i_am_admin: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MessageStatus {
+    /// Handed to the mesh.
+    Sent,
+    /// The recipient's device confirmed it.
+    Delivered,
+    /// A message we received.
+    Received,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MessageContent {
+    Text(String),
+    Attachment {
+        attachment_id: String,
+        mime: String,
+        name: String,
+        size: u64,
+        caption: String,
+        thumbnail: Option<Vec<u8>>,
+        complete: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredMessage {
+    pub id: String,
+    pub conversation: Conversation,
+    /// `None` for our own messages.
+    pub from: Option<Token>,
+    pub sent_at: u64,
+    pub received_at: u64,
+    pub content: MessageContent,
+    pub status: MessageStatus,
+}
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    ContactRequest {
+        token: Token,
+    },
+    Message(StoredMessage),
+    Delivered {
+        conversation: Conversation,
+        ids: Vec<String>,
+    },
+    GroupJoined(GroupInfo),
+    GroupUpdated(GroupInfo),
+    /// The admin removed us.
+    GroupRemoved {
+        group_id: String,
+    },
+    MemberLeft {
+        group_id: String,
+        token: Token,
+    },
+    AttachmentProgress {
+        conversation: Conversation,
+        message_id: String,
+        received: u32,
+        total: u32,
+    },
+    AttachmentComplete {
+        conversation: Conversation,
+        message_id: String,
+        mime: String,
+        name: String,
+        data: Vec<u8>,
+    },
+}
+
+/// Result of an operation: things to show, packets to hand to the mesh.
+#[derive(Debug, Default)]
+pub struct Outcome {
+    pub events: Vec<Event>,
+    pub outgoing: Vec<Packet>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Settings {
+    /// Tell contacts when their messages arrive.
+    pub send_receipts: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            send_receipts: true,
+        }
+    }
+}
+
+// ──────────────────────────── internal state ────────────────────────────
+
+struct Contact {
+    card: ContactCard,
+    nickname: String,
+    status: ContactStatus,
+    sessions: Vec<Session>,
+    /// We have decrypted at least one message from them, so they know our
+    /// card and we can stop attaching it.
+    confirmed: bool,
+    added_at: u64,
+}
+
+struct OutboundGroup {
+    session: GroupSession,
+    created_at: u64,
+    messages: u32,
+    members_fingerprint: [u8; 32],
+}
+
+struct Group {
+    state: GroupState,
+    outbound: Option<OutboundGroup>,
+    /// Keyed by "<sender identity hex>:<session id>".
+    inbound: HashMap<String, InboundGroupSession>,
+    /// Members who announced they left (until the admin publishes a new state).
+    left: HashSet<[u8; 32]>,
+}
+
+impl Group {
+    fn active_members(&self) -> impl Iterator<Item = &ContactCard> {
+        self.state
+            .members
+            .iter()
+            .filter(|m| !self.left.contains(&m.identity_key))
+    }
+
+    fn members_fingerprint(&self) -> [u8; 32] {
+        let mut keys: Vec<[u8; 32]> = self.active_members().map(|m| m.identity_key).collect();
+        keys.sort_unstable();
+        let parts: Vec<&[u8]> = keys.iter().map(|k| k.as_slice()).collect();
+        sha256(&parts)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+enum Pending {
+    /// Could not be decrypted yet (missing session or group key).
+    Inner { inner: Inner, at: u64 },
+    /// Decrypted, but refers to a group we do not know yet.
+    Payload {
+        from: [u8; 32],
+        body: DirectBody,
+        at: u64,
+    },
+}
+
+impl Pending {
+    fn at(&self) -> u64 {
+        match self {
+            Pending::Inner { at, .. } | Pending::Payload { at, .. } => *at,
+        }
+    }
+}
+
+struct AssemblyEntry {
+    assembler: Assembler,
+    conversation: Conversation,
+    message_id: String,
+}
+
+enum Handled {
+    Done,
+    Defer,
+}
+
+// ─────────────────────────────── engine ───────────────────────────────
+
+pub struct Engine {
+    identity: Identity,
+    contacts: BTreeMap<Token, Contact>,
+    by_identity_key: HashMap<[u8; 32], Token>,
+    groups: BTreeMap<GroupId, Group>,
+    messages: BTreeMap<String, Vec<StoredMessage>>,
+    assemblies: HashMap<AttachmentId, AssemblyEntry>,
+    orphan_chunks: Vec<EncryptedChunk>,
+    pending: Vec<Pending>,
+    pub settings: Settings,
+}
+
+impl Engine {
+    /// A brand-new anonymous account. No questions asked.
+    pub fn new() -> Self {
+        Self::with_identity(Identity::generate())
+    }
+
+    fn with_identity(identity: Identity) -> Self {
+        Self {
+            identity,
+            contacts: BTreeMap::new(),
+            by_identity_key: HashMap::new(),
+            groups: BTreeMap::new(),
+            messages: BTreeMap::new(),
+            assemblies: HashMap::new(),
+            orphan_chunks: Vec::new(),
+            pending: Vec::new(),
+            settings: Settings::default(),
+        }
+    }
+
+    pub fn my_token(&self) -> Token {
+        self.identity.token()
+    }
+
+    /// Text to put in a QR code or share by copy-paste.
+    pub fn my_card(&self) -> String {
+        self.identity.card().encode()
+    }
+
+    fn my_identity_key(&self) -> [u8; 32] {
+        self.identity.card().identity_key
+    }
+
+    // ───────────────────────────── contacts ─────────────────────────────
+
+    /// Add somebody from the card they shared with us.
+    pub fn add_contact(&mut self, card_text: &str, nickname: &str, now: u64) -> Result<Token> {
+        let card = ContactCard::decode(card_text)?;
+        if card.identity_key == self.my_identity_key() {
+            return Err(Error::SelfContact);
+        }
+        let token = self.upsert_contact(card, ContactStatus::Accepted, now);
+        let c = self.contacts.get_mut(&token).expect("just inserted");
+        c.status = ContactStatus::Accepted;
+        if !nickname.trim().is_empty() {
+            c.nickname = nickname.trim().chars().take(64).collect();
+        }
+        Ok(token)
+    }
+
+    fn upsert_contact(&mut self, card: ContactCard, status: ContactStatus, now: u64) -> Token {
+        let token = card.token();
+        if !self.contacts.contains_key(&token) {
+            self.by_identity_key
+                .insert(card.identity_key, token.clone());
+            self.contacts.insert(
+                token.clone(),
+                Contact {
+                    card,
+                    nickname: String::new(),
+                    status,
+                    sessions: Vec::new(),
+                    confirmed: false,
+                    added_at: now,
+                },
+            );
+        }
+        token
+    }
+
+    pub fn accept_contact(&mut self, token: &Token) -> Result<()> {
+        self.contacts
+            .get_mut(token)
+            .ok_or(Error::UnknownContact)?
+            .status = ContactStatus::Accepted;
+        Ok(())
+    }
+
+    pub fn block_contact(&mut self, token: &Token) -> Result<()> {
+        self.contacts
+            .get_mut(token)
+            .ok_or(Error::UnknownContact)?
+            .status = ContactStatus::Blocked;
+        Ok(())
+    }
+
+    pub fn rename_contact(&mut self, token: &Token, nickname: &str) -> Result<()> {
+        self.contacts
+            .get_mut(token)
+            .ok_or(Error::UnknownContact)?
+            .nickname = nickname.trim().chars().take(64).collect();
+        Ok(())
+    }
+
+    /// Forget a contact, its sessions and its conversation.
+    pub fn remove_contact(&mut self, token: &Token) -> Result<()> {
+        let c = self.contacts.remove(token).ok_or(Error::UnknownContact)?;
+        self.by_identity_key.remove(&c.card.identity_key);
+        self.messages
+            .remove(&Conversation::Direct(token.clone()).key());
+        Ok(())
+    }
+
+    pub fn contacts(&self) -> Vec<ContactInfo> {
+        self.contacts
+            .iter()
+            .map(|(t, c)| ContactInfo {
+                token: t.clone(),
+                nickname: c.nickname.clone(),
+                status: c.status,
+                card: c.card.encode(),
+            })
+            .collect()
+    }
+
+    pub fn messages(&self, conversation: &Conversation) -> &[StoredMessage] {
+        self.messages
+            .get(&conversation.key())
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn groups(&self) -> Vec<GroupInfo> {
+        self.groups.values().map(|g| self.group_info(g)).collect()
+    }
+
+    fn group_info(&self, g: &Group) -> GroupInfo {
+        let admin = g
+            .state
+            .members
+            .iter()
+            .find(|m| m.signing_key == g.state.admin)
+            .map(|m| m.token());
+        GroupInfo {
+            id: hex(&g.state.id),
+            name: g.state.name.clone(),
+            admin: admin.expect("verified state contains admin"),
+            members: g.active_members().map(ContactCard::token).collect(),
+            i_am_admin: g.state.admin == self.identity.card().signing_key,
+        }
+    }
+
+    // ──────────────────────────── sending: 1:1 ────────────────────────────
+
+    fn direct_packet(&mut self, token: &Token, body: DirectBody, now: u64) -> Result<Packet> {
+        let my_card = self.identity.card().clone();
+        let contact = self.contacts.get_mut(token).ok_or(Error::UnknownContact)?;
+        if contact.status == ContactStatus::Blocked {
+            return Err(Error::UnknownContact);
+        }
+        if contact.sessions.is_empty() {
+            let session = self
+                .identity
+                .account
+                .create_outbound_session(
+                    SessionConfig::version_1(),
+                    contact.card.identity_key(),
+                    contact.card.prekey(),
+                )
+                .map_err(|_| Error::Encrypt)?;
+            contact.sessions.push(session);
+        }
+        let payload = DirectPayload {
+            intro: (!contact.confirmed).then_some(my_card.clone()),
+            body,
+        };
+        let plain = Zeroizing::new(postcard::to_stdvec(&payload).map_err(|_| Error::Encrypt)?);
+        let message = contact.sessions[0]
+            .encrypt(plain.as_slice())
+            .map_err(|_| Error::Encrypt)?;
+        let (message_type, ciphertext) = message.to_parts();
+        let inner = Inner::Direct {
+            sender: my_card.identity_key,
+            message_type: message_type as u8,
+            ciphertext,
+        };
+        Self::seal_to(&contact.card, &inner, now)
+    }
+
+    fn seal_to(card: &ContactCard, inner: &Inner, now: u64) -> Result<Packet> {
+        let body = envelope::seal(&card.inbox_public_key()?, &inner.to_bytes())?;
+        Ok(Packet::new(body, now, DEFAULT_TTL_SECS))
+    }
+
+    fn push_message(&mut self, m: StoredMessage) {
+        self.messages
+            .entry(m.conversation.key())
+            .or_default()
+            .push(m);
+    }
+
+    fn has_message(&self, conversation: &Conversation, id: &str) -> bool {
+        self.messages
+            .get(&conversation.key())
+            .is_some_and(|v| v.iter().any(|m| m.id == id))
+    }
+
+    pub fn send_text(
+        &mut self,
+        token: &Token,
+        text: &str,
+        now: u64,
+    ) -> Result<(StoredMessage, Vec<Packet>)> {
+        let text = validate_text(text)?;
+        let id: MessageId = random_array()?;
+        let packet = self.direct_packet(
+            token,
+            DirectBody::Text {
+                id,
+                sent_at: now,
+                text: text.clone(),
+            },
+            now,
+        )?;
+        let msg = StoredMessage {
+            id: hex(&id),
+            conversation: Conversation::Direct(token.clone()),
+            from: None,
+            sent_at: now,
+            received_at: now,
+            content: MessageContent::Text(text),
+            status: MessageStatus::Sent,
+        };
+        self.push_message(msg.clone());
+        Ok((msg, vec![packet]))
+    }
+
+    // ─────────────────────────── sending: files ───────────────────────────
+
+    /// Send a file or photo to a contact or a group.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_attachment(
+        &mut self,
+        conversation: &Conversation,
+        data: &[u8],
+        mime: &str,
+        name: &str,
+        caption: &str,
+        thumbnail: Option<Vec<u8>>,
+        now: u64,
+    ) -> Result<(StoredMessage, Vec<Packet>)> {
+        let caption = if caption.is_empty() {
+            String::new()
+        } else {
+            validate_text(caption)?
+        };
+        let (manifest, chunks) = attachment::encrypt(data, mime, name, thumbnail)?;
+        let id: MessageId = random_array()?;
+        let msg = StoredMessage {
+            id: hex(&id),
+            conversation: conversation.clone(),
+            from: None,
+            sent_at: now,
+            received_at: now,
+            content: MessageContent::Attachment {
+                attachment_id: hex(&manifest.id),
+                mime: manifest.mime.clone(),
+                name: manifest.name.clone(),
+                size: manifest.size,
+                caption: caption.clone(),
+                thumbnail: manifest.thumbnail.clone(),
+                complete: true,
+            },
+            status: MessageStatus::Sent,
+        };
+        let mut packets = Vec::new();
+        match conversation {
+            Conversation::Direct(token) => {
+                packets.push(self.direct_packet(
+                    token,
+                    DirectBody::Attachment {
+                        id,
+                        sent_at: now,
+                        manifest,
+                        caption,
+                    },
+                    now,
+                )?);
+                let card = self.contacts[token].card.clone();
+                for c in chunks {
+                    packets.push(Self::seal_to(&card, &Inner::Chunk(c), now)?);
+                }
+            }
+            Conversation::Group(gid) => {
+                let gid = from_hex::<16>(gid)?;
+                packets.extend(self.group_packets(
+                    &gid,
+                    GroupBody::Attachment {
+                        id,
+                        sent_at: now,
+                        manifest,
+                        caption,
+                    },
+                    now,
+                )?);
+                let recipients = self.group_recipients(&gid)?;
+                for c in chunks {
+                    let inner = Inner::Chunk(c);
+                    for card in &recipients {
+                        packets.push(Self::seal_to(card, &inner, now)?);
+                    }
+                }
+            }
+        }
+        self.push_message(msg.clone());
+        Ok((msg, packets))
+    }
+
+    /// Strip metadata from a photo, downscale it and send it.
+    #[cfg(feature = "media")]
+    pub fn send_photo(
+        &mut self,
+        conversation: &Conversation,
+        image_bytes: &[u8],
+        caption: &str,
+        now: u64,
+    ) -> Result<(StoredMessage, Vec<Packet>)> {
+        let photo = crate::media::prepare_photo(image_bytes)?;
+        self.send_attachment(
+            conversation,
+            &photo.jpeg,
+            "image/jpeg",
+            "photo.jpg",
+            caption,
+            Some(photo.thumbnail),
+            now,
+        )
+    }
+
+    // ─────────────────────────── sending: groups ───────────────────────────
+
+    /// Create a group with some of our accepted contacts. We become its admin.
+    pub fn create_group(
+        &mut self,
+        name: &str,
+        members: &[Token],
+        now: u64,
+    ) -> Result<(GroupInfo, Vec<Packet>)> {
+        let name: String = name.trim().chars().take(MAX_GROUP_NAME_CHARS).collect();
+        let mut cards = vec![self.identity.card().clone()];
+        for t in members {
+            let c = self.contacts.get(t).ok_or(Error::UnknownContact)?;
+            if c.status != ContactStatus::Accepted {
+                return Err(Error::UnknownContact);
+            }
+            if !cards.iter().any(|x| x.identity_key == c.card.identity_key) {
+                cards.push(c.card.clone());
+            }
+        }
+        let id: GroupId = random_array()?;
+        let state = self.sign_group_state(id, name, cards, 1)?;
+        self.groups.insert(
+            id,
+            Group {
+                state: state.clone(),
+                outbound: None,
+                inbound: HashMap::new(),
+                left: HashSet::new(),
+            },
+        );
+        let packets = self.broadcast_group_state(&state, &[], now)?;
+        Ok((self.group_info(&self.groups[&id]), packets))
+    }
+
+    fn sign_group_state(
+        &self,
+        id: GroupId,
+        name: String,
+        members: Vec<ContactCard>,
+        revision: u64,
+    ) -> Result<GroupState> {
+        let mut state = GroupState {
+            id,
+            name,
+            admin: self.identity.card().signing_key,
+            members,
+            revision,
+            signature: Vec::new(),
+        };
+        state.signature = self
+            .identity
+            .account
+            .sign(state.signed_bytes())
+            .to_bytes()
+            .to_vec();
+        state.verify()?;
+        Ok(state)
+    }
+
+    fn broadcast_group_state(
+        &mut self,
+        state: &GroupState,
+        also: &[ContactCard],
+        now: u64,
+    ) -> Result<Vec<Packet>> {
+        let me = self.my_identity_key();
+        let mut packets = Vec::new();
+        for card in state.members.iter().chain(also) {
+            if card.identity_key == me {
+                continue;
+            }
+            let token = self.upsert_contact(card.clone(), ContactStatus::GroupOnly, now);
+            packets.push(self.direct_packet(&token, DirectBody::GroupState(state.clone()), now)?);
+        }
+        Ok(packets)
+    }
+
+    /// Admin only: add and/or remove members.
+    pub fn update_group_members(
+        &mut self,
+        group_id: &str,
+        add: &[Token],
+        remove: &[Token],
+        now: u64,
+    ) -> Result<(GroupInfo, Vec<Packet>)> {
+        let gid = from_hex::<16>(group_id)?;
+        let group = self.groups.get(&gid).ok_or(Error::UnknownGroup)?;
+        if group.state.admin != self.identity.card().signing_key {
+            return Err(Error::NotGroupAdmin);
+        }
+        let mut members: Vec<ContactCard> = group
+            .active_members()
+            .filter(|m| !remove.contains(&m.token()) || m.identity_key == self.my_identity_key())
+            .cloned()
+            .collect();
+        let removed: Vec<ContactCard> = group
+            .state
+            .members
+            .iter()
+            .filter(|m| !members.iter().any(|x| x.identity_key == m.identity_key))
+            .cloned()
+            .collect();
+        for t in add {
+            let c = self.contacts.get(t).ok_or(Error::UnknownContact)?;
+            if c.status != ContactStatus::Accepted {
+                return Err(Error::UnknownContact);
+            }
+            if !members
+                .iter()
+                .any(|m| m.identity_key == c.card.identity_key)
+            {
+                members.push(c.card.clone());
+            }
+        }
+        let state = self.sign_group_state(
+            gid,
+            group.state.name.clone(),
+            members,
+            group.state.revision + 1,
+        )?;
+        let group = self.groups.get_mut(&gid).expect("checked");
+        group.state = state.clone();
+        group.left.clear();
+        let packets = self.broadcast_group_state(&state, &removed, now)?;
+        Ok((self.group_info(&self.groups[&gid]), packets))
+    }
+
+    /// Leave a group and forget it.
+    pub fn leave_group(&mut self, group_id: &str, now: u64) -> Result<Vec<Packet>> {
+        let gid = from_hex::<16>(group_id)?;
+        let recipients = self.group_recipients(&gid)?;
+        let mut packets = Vec::new();
+        for card in recipients {
+            let token = card.token();
+            packets.push(self.direct_packet(
+                &token,
+                DirectBody::GroupLeave { group_id: gid },
+                now,
+            )?);
+        }
+        self.groups.remove(&gid);
+        Ok(packets)
+    }
+
+    fn group_recipients(&self, gid: &GroupId) -> Result<Vec<ContactCard>> {
+        let me = self.my_identity_key();
+        let g = self.groups.get(gid).ok_or(Error::UnknownGroup)?;
+        Ok(g.active_members()
+            .filter(|m| m.identity_key != me)
+            .cloned()
+            .collect())
+    }
+
+    /// Make sure we have a fresh Megolm session for the group, distributing
+    /// its key to every member over 1:1 channels when it is new.
+    fn ensure_outbound(&mut self, gid: &GroupId, now: u64) -> Result<Vec<Packet>> {
+        let group = self.groups.get(gid).ok_or(Error::UnknownGroup)?;
+        let fingerprint = group.members_fingerprint();
+        let fresh = group.outbound.as_ref().is_some_and(|o| {
+            o.members_fingerprint == fingerprint
+                && o.messages < GROUP_ROTATE_AFTER_MESSAGES
+                && now.saturating_sub(o.created_at) < GROUP_ROTATE_AFTER_SECS
+        });
+        if fresh {
+            return Ok(Vec::new());
+        }
+        let session = GroupSession::new(MegolmConfig::version_1());
+        let key = Zeroizing::new(session.session_key().to_bytes());
+        let mut packets = Vec::new();
+        for card in self.group_recipients(gid)? {
+            let token = self.upsert_contact(card, ContactStatus::GroupOnly, now);
+            packets.push(self.direct_packet(
+                &token,
+                DirectBody::GroupKey {
+                    group_id: *gid,
+                    session_key: key.to_vec(),
+                },
+                now,
+            )?);
+        }
+        self.groups.get_mut(gid).expect("checked").outbound = Some(OutboundGroup {
+            session,
+            created_at: now,
+            messages: 0,
+            members_fingerprint: fingerprint,
+        });
+        Ok(packets)
+    }
+
+    fn group_packets(&mut self, gid: &GroupId, body: GroupBody, now: u64) -> Result<Vec<Packet>> {
+        let mut packets = self.ensure_outbound(gid, now)?;
+        let me = self.my_identity_key();
+        let recipients = self.group_recipients(gid)?;
+        let group = self.groups.get_mut(gid).expect("ensured");
+        let outbound = group.outbound.as_mut().expect("ensured");
+        let plain = Zeroizing::new(
+            postcard::to_stdvec(&GroupPayload {
+                group_id: *gid,
+                body,
+            })
+            .map_err(|_| Error::Encrypt)?,
+        );
+        let ciphertext = outbound.session.encrypt(plain.as_slice()).to_bytes();
+        outbound.messages += 1;
+        let inner = Inner::Group {
+            sender: me,
+            group_id: *gid,
+            session_id: outbound.session.session_id(),
+            ciphertext,
+        };
+        for card in &recipients {
+            packets.push(Self::seal_to(card, &inner, now)?);
+        }
+        Ok(packets)
+    }
+
+    pub fn send_group_text(
+        &mut self,
+        group_id: &str,
+        text: &str,
+        now: u64,
+    ) -> Result<(StoredMessage, Vec<Packet>)> {
+        let text = validate_text(text)?;
+        let gid = from_hex::<16>(group_id)?;
+        let id: MessageId = random_array()?;
+        let packets = self.group_packets(
+            &gid,
+            GroupBody::Text {
+                id,
+                sent_at: now,
+                text: text.clone(),
+            },
+            now,
+        )?;
+        let msg = StoredMessage {
+            id: hex(&id),
+            conversation: Conversation::Group(group_id.to_owned()),
+            from: None,
+            sent_at: now,
+            received_at: now,
+            content: MessageContent::Text(text),
+            status: MessageStatus::Sent,
+        };
+        self.push_message(msg.clone());
+        Ok((msg, packets))
+    }
+
+    // ────────────────────────────── receiving ──────────────────────────────
+
+    /// Offer a packet from the mesh. Returns `None` when it is not for us
+    /// (the normal case for packets we are only relaying).
+    pub fn receive(&mut self, packet: &Packet, now: u64) -> Option<Outcome> {
+        let plain = Zeroizing::new(envelope::open(self.identity.inbox_secret(), &packet.body)?);
+        let inner = Inner::from_bytes(&plain).ok()?;
+        let mut out = Outcome::default();
+        if let Handled::Defer = self.handle_inner(&inner, now, &mut out) {
+            self.defer(Pending::Inner { inner, at: now });
+        }
+        self.retry_pending(now, &mut out);
+        Some(out)
+    }
+
+    fn defer(&mut self, p: Pending) {
+        if self.pending.len() >= MAX_PENDING {
+            self.pending.remove(0);
+        }
+        self.pending.push(p);
+    }
+
+    fn retry_pending(&mut self, now: u64, out: &mut Outcome) {
+        self.pending.retain(|p| p.at() + MAX_TTL_SECS > now);
+        loop {
+            let mut progress = false;
+            for p in std::mem::take(&mut self.pending) {
+                let handled = match &p {
+                    Pending::Inner { inner, .. } => self.handle_inner(inner, now, out),
+                    Pending::Payload { from, body, .. } => {
+                        self.handle_direct_body(*from, body.clone(), now, out)
+                    }
+                };
+                match handled {
+                    Handled::Done => progress = true,
+                    Handled::Defer => self.pending.push(p),
+                }
+            }
+            if !progress || self.pending.is_empty() {
+                break;
+            }
+        }
+    }
+
+    fn handle_inner(&mut self, inner: &Inner, now: u64, out: &mut Outcome) -> Handled {
+        match inner {
+            Inner::Direct {
+                sender,
+                message_type,
+                ciphertext,
+            } => {
+                let Ok(message) = OlmMessage::from_parts(*message_type as usize, ciphertext) else {
+                    return Handled::Done;
+                };
+                match self.olm_decrypt(*sender, &message, now, out) {
+                    Decrypted::Payload(body) => {
+                        if let Handled::Defer =
+                            self.handle_direct_body(*sender, body.clone(), now, out)
+                        {
+                            self.defer(Pending::Payload {
+                                from: *sender,
+                                body,
+                                at: now,
+                            });
+                        }
+                        Handled::Done
+                    }
+                    Decrypted::NotYet => Handled::Defer,
+                    Decrypted::Drop => Handled::Done,
+                }
+            }
+            Inner::Group {
+                sender,
+                group_id,
+                session_id,
+                ciphertext,
+            } => self.handle_group(*sender, group_id, session_id, ciphertext, now, out),
+            Inner::Chunk(chunk) => {
+                self.handle_chunk(chunk.clone(), out);
+                Handled::Done
+            }
+        }
+    }
+
+    fn olm_decrypt(
+        &mut self,
+        sender: [u8; 32],
+        message: &OlmMessage,
+        now: u64,
+        out: &mut Outcome,
+    ) -> Decrypted {
+        let sender_key = Curve25519PublicKey::from_bytes(sender);
+        if let Some(token) = self.by_identity_key.get(&sender).cloned() {
+            let contact = self.contacts.get_mut(&token).expect("index in sync");
+            if contact.status == ContactStatus::Blocked {
+                return Decrypted::Drop;
+            }
+            let mut plaintext = None;
+            for i in 0..contact.sessions.len() {
+                if let Ok(p) = contact.sessions[i].decrypt(message) {
+                    let s = contact.sessions.remove(i);
+                    contact.sessions.insert(0, s);
+                    plaintext = Some(p);
+                    break;
+                }
+            }
+            if plaintext.is_none()
+                && let OlmMessage::PreKey(pre) = message
+                && let Ok(r) = self.identity.account.create_inbound_session(
+                    SessionConfig::version_1(),
+                    sender_key,
+                    pre,
+                )
+            {
+                contact.sessions.insert(0, r.session);
+                contact.sessions.truncate(MAX_SESSIONS_PER_CONTACT);
+                plaintext = Some(r.plaintext);
+            }
+            let Some(plaintext) = plaintext.map(Zeroizing::new) else {
+                return Decrypted::NotYet;
+            };
+            let Ok(payload) = postcard::from_bytes::<DirectPayload>(&plaintext) else {
+                return Decrypted::Drop;
+            };
+            contact.confirmed = true;
+            Decrypted::Payload(payload.body)
+        } else {
+            // A stranger (or a fellow group member) writing for the first time.
+            let OlmMessage::PreKey(pre) = message else {
+                return Decrypted::NotYet;
+            };
+            let Ok(r) = self.identity.account.create_inbound_session(
+                SessionConfig::version_1(),
+                sender_key,
+                pre,
+            ) else {
+                return Decrypted::Drop;
+            };
+            let plaintext = Zeroizing::new(r.plaintext);
+            let Ok(payload) = postcard::from_bytes::<DirectPayload>(&plaintext) else {
+                return Decrypted::Drop;
+            };
+            let Some(card) = payload
+                .intro
+                .filter(|c| c.identity_key == sender && c.verify().is_ok())
+            else {
+                return Decrypted::Drop;
+            };
+            let in_a_group = self.groups.values().any(|g| g.state.is_member(&sender));
+            // A signed invitation into a group we are listed in is surfaced as
+            // a group event, not as a separate contact request.
+            let me = self.my_identity_key();
+            let is_invite = matches!(&payload.body, DirectBody::GroupState(s)
+                if s.admin == card.signing_key && s.is_member(&me) && s.verify().is_ok());
+            let status = if in_a_group || is_invite {
+                ContactStatus::GroupOnly
+            } else {
+                ContactStatus::Request
+            };
+            let token = self.upsert_contact(card, status, now);
+            let contact = self.contacts.get_mut(&token).expect("inserted");
+            contact.sessions.insert(0, r.session);
+            contact.confirmed = true;
+            if status == ContactStatus::Request {
+                out.events.push(Event::ContactRequest { token });
+            }
+            Decrypted::Payload(payload.body)
+        }
+    }
+
+    fn token_of(&self, identity_key: &[u8; 32]) -> Option<Token> {
+        self.by_identity_key.get(identity_key).cloned()
+    }
+
+    fn handle_direct_body(
+        &mut self,
+        from: [u8; 32],
+        body: DirectBody,
+        now: u64,
+        out: &mut Outcome,
+    ) -> Handled {
+        let Some(token) = self.token_of(&from) else {
+            return Handled::Done;
+        };
+        let conversation = Conversation::Direct(token.clone());
+        match body {
+            DirectBody::Text { id, sent_at, text } => {
+                if self.has_message(&conversation, &hex(&id))
+                    || text.chars().count() > MAX_TEXT_CHARS
+                {
+                    return Handled::Done;
+                }
+                let msg = StoredMessage {
+                    id: hex(&id),
+                    conversation,
+                    from: Some(token.clone()),
+                    sent_at,
+                    received_at: now,
+                    content: MessageContent::Text(text),
+                    status: MessageStatus::Received,
+                };
+                self.push_message(msg.clone());
+                out.events.push(Event::Message(msg));
+                self.send_receipt(&token, id, now, out);
+            }
+            DirectBody::Attachment {
+                id,
+                sent_at,
+                manifest,
+                caption,
+            } => {
+                if self.has_message(&conversation, &hex(&id)) {
+                    return Handled::Done;
+                }
+                self.receive_attachment(
+                    conversation,
+                    Some(token.clone()),
+                    id,
+                    sent_at,
+                    manifest,
+                    caption,
+                    now,
+                    out,
+                );
+                self.send_receipt(&token, id, now, out);
+            }
+            DirectBody::Receipt { ids } => {
+                let ids: HashSet<String> = ids.iter().map(|i| hex(i)).collect();
+                let mut confirmed = Vec::new();
+                if let Some(list) = self.messages.get_mut(&conversation.key()) {
+                    for m in list
+                        .iter_mut()
+                        .filter(|m| m.from.is_none() && ids.contains(&m.id))
+                    {
+                        if m.status != MessageStatus::Delivered {
+                            m.status = MessageStatus::Delivered;
+                            confirmed.push(m.id.clone());
+                        }
+                    }
+                }
+                if !confirmed.is_empty() {
+                    out.events.push(Event::Delivered {
+                        conversation,
+                        ids: confirmed,
+                    });
+                }
+            }
+            DirectBody::GroupState(state) => self.handle_group_state(from, state, now, out),
+            DirectBody::GroupKey {
+                group_id,
+                session_key,
+            } => {
+                let Some(group) = self.groups.get_mut(&group_id) else {
+                    return Handled::Defer;
+                };
+                if !group.state.is_member(&from) {
+                    return Handled::Done;
+                }
+                let Ok(key) = SessionKey::from_bytes(&session_key) else {
+                    return Handled::Done;
+                };
+                let inbound = InboundGroupSession::new(&key, MegolmConfig::version_1());
+                group
+                    .inbound
+                    .entry(format!("{}:{}", hex(&from), inbound.session_id()))
+                    .or_insert(inbound);
+            }
+            DirectBody::GroupLeave { group_id } => {
+                let Some(group) = self.groups.get_mut(&group_id) else {
+                    return Handled::Done;
+                };
+                if group.state.is_member(&from) && group.left.insert(from) {
+                    let gid_hex = hex(&group_id);
+                    out.events.push(Event::MemberLeft {
+                        group_id: gid_hex.clone(),
+                        token: token.clone(),
+                    });
+                    if group.state.admin == self.identity.card().signing_key
+                        && let Ok((info, packets)) =
+                            self.update_group_members(&gid_hex, &[], &[token], now)
+                    {
+                        out.outgoing.extend(packets);
+                        out.events.push(Event::GroupUpdated(info));
+                    }
+                }
+            }
+        }
+        Handled::Done
+    }
+
+    fn send_receipt(&mut self, token: &Token, id: MessageId, now: u64, out: &mut Outcome) {
+        let accepted = self
+            .contacts
+            .get(token)
+            .is_some_and(|c| c.status == ContactStatus::Accepted);
+        if self.settings.send_receipts
+            && accepted
+            && let Ok(p) = self.direct_packet(token, DirectBody::Receipt { ids: vec![id] }, now)
+        {
+            out.outgoing.push(p);
+        }
+    }
+
+    fn handle_group_state(
+        &mut self,
+        from: [u8; 32],
+        state: GroupState,
+        now: u64,
+        out: &mut Outcome,
+    ) {
+        let Some(from_card) = self.token_of(&from).map(|t| self.contacts[&t].card.clone()) else {
+            return;
+        };
+        // Only the admin distributes membership, and the state must verify.
+        if from_card.signing_key != state.admin || state.verify().is_err() {
+            return;
+        }
+        let gid = state.id;
+        let me = self.my_identity_key();
+        if let Some(existing) = self.groups.get(&gid)
+            && (existing.state.admin != state.admin || state.revision <= existing.state.revision)
+        {
+            return;
+        }
+        if !state.is_member(&me) {
+            if self.groups.remove(&gid).is_some() {
+                out.events.push(Event::GroupRemoved {
+                    group_id: hex(&gid),
+                });
+            }
+            return;
+        }
+        for card in &state.members {
+            if card.identity_key == me {
+                continue;
+            }
+            let token = self.upsert_contact(card.clone(), ContactStatus::GroupOnly, now);
+            let c = self.contacts.get_mut(&token).expect("upserted");
+            if c.status == ContactStatus::Request {
+                c.status = ContactStatus::GroupOnly;
+            }
+        }
+        let joined = match self.groups.get_mut(&gid) {
+            Some(g) => {
+                g.state = state;
+                g.left.clear();
+                false
+            }
+            None => {
+                self.groups.insert(
+                    gid,
+                    Group {
+                        state,
+                        outbound: None,
+                        inbound: HashMap::new(),
+                        left: HashSet::new(),
+                    },
+                );
+                true
+            }
+        };
+        let info = self.group_info(&self.groups[&gid]);
+        out.events.push(if joined {
+            Event::GroupJoined(info)
+        } else {
+            Event::GroupUpdated(info)
+        });
+    }
+
+    fn handle_group(
+        &mut self,
+        sender: [u8; 32],
+        gid: &GroupId,
+        session_id: &str,
+        ciphertext: &[u8],
+        now: u64,
+        out: &mut Outcome,
+    ) -> Handled {
+        let Some(group) = self.groups.get_mut(gid) else {
+            return Handled::Defer;
+        };
+        if !group.state.is_member(&sender) || group.left.contains(&sender) {
+            return Handled::Done;
+        }
+        let Some(inbound) = group
+            .inbound
+            .get_mut(&format!("{}:{}", hex(&sender), session_id))
+        else {
+            return Handled::Defer;
+        };
+        let Ok(message) = MegolmMessage::from_bytes(ciphertext) else {
+            return Handled::Done;
+        };
+        let Ok(decrypted) = inbound.decrypt(&message) else {
+            return Handled::Done;
+        };
+        let plaintext = Zeroizing::new(decrypted.plaintext);
+        let Ok(payload) = postcard::from_bytes::<GroupPayload>(&plaintext) else {
+            return Handled::Done;
+        };
+        if payload.group_id != *gid {
+            return Handled::Done;
+        }
+        let Some(token) = self.token_of(&sender) else {
+            return Handled::Done;
+        };
+        if self
+            .contacts
+            .get(&token)
+            .is_some_and(|c| c.status == ContactStatus::Blocked)
+        {
+            return Handled::Done;
+        }
+        let conversation = Conversation::Group(hex(gid));
+        match payload.body {
+            GroupBody::Text { id, sent_at, text } => {
+                if self.has_message(&conversation, &hex(&id))
+                    || text.chars().count() > MAX_TEXT_CHARS
+                {
+                    return Handled::Done;
+                }
+                let msg = StoredMessage {
+                    id: hex(&id),
+                    conversation,
+                    from: Some(token),
+                    sent_at,
+                    received_at: now,
+                    content: MessageContent::Text(text),
+                    status: MessageStatus::Received,
+                };
+                self.push_message(msg.clone());
+                out.events.push(Event::Message(msg));
+            }
+            GroupBody::Attachment {
+                id,
+                sent_at,
+                manifest,
+                caption,
+            } => {
+                if !self.has_message(&conversation, &hex(&id)) {
+                    self.receive_attachment(
+                        conversation,
+                        Some(token),
+                        id,
+                        sent_at,
+                        manifest,
+                        caption,
+                        now,
+                        out,
+                    );
+                }
+            }
+        }
+        Handled::Done
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn receive_attachment(
+        &mut self,
+        conversation: Conversation,
+        from: Option<Token>,
+        id: MessageId,
+        sent_at: u64,
+        manifest: AttachmentManifest,
+        caption: String,
+        now: u64,
+        out: &mut Outcome,
+    ) {
+        let Ok(assembler) = Assembler::new(manifest.clone()) else {
+            return;
+        };
+        // Files from people we have not accepted are not downloaded: only the
+        // preview is shown. Otherwise any stranger holding our card could
+        // fill our memory and disk.
+        let from_stranger = from.as_ref().is_some_and(|t| {
+            self.contacts
+                .get(t)
+                .is_none_or(|c| c.status == ContactStatus::Request)
+        });
+        let msg = StoredMessage {
+            id: hex(&id),
+            conversation: conversation.clone(),
+            from,
+            sent_at,
+            received_at: now,
+            content: MessageContent::Attachment {
+                attachment_id: hex(&manifest.id),
+                mime: manifest.mime.clone(),
+                name: manifest.name.clone(),
+                size: manifest.size,
+                caption: caption.chars().take(MAX_TEXT_CHARS).collect(),
+                thumbnail: manifest.thumbnail.clone(),
+                complete: false,
+            },
+            status: MessageStatus::Received,
+        };
+        self.push_message(msg.clone());
+        out.events.push(Event::Message(msg));
+        if from_stranger {
+            return;
+        }
+        self.assemblies.insert(
+            manifest.id,
+            AssemblyEntry {
+                assembler,
+                conversation,
+                message_id: hex(&id),
+            },
+        );
+        // Chunks that overtook their manifest on the mesh.
+        let (early, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.orphan_chunks)
+            .into_iter()
+            .partition(|c| c.attachment_id == manifest.id);
+        self.orphan_chunks = rest;
+        for c in early {
+            self.handle_chunk(c, out);
+        }
+    }
+
+    fn handle_chunk(&mut self, chunk: EncryptedChunk, out: &mut Outcome) {
+        let Some(entry) = self.assemblies.get_mut(&chunk.attachment_id) else {
+            if self.orphan_chunks.len() >= MAX_ORPHAN_CHUNKS {
+                self.orphan_chunks.remove(0);
+            }
+            self.orphan_chunks.push(chunk);
+            return;
+        };
+        let Ok(complete) = entry.assembler.add(&chunk) else {
+            return;
+        };
+        let (received, total) = entry.assembler.progress();
+        out.events.push(Event::AttachmentProgress {
+            conversation: entry.conversation.clone(),
+            message_id: entry.message_id.clone(),
+            received,
+            total,
+        });
+        if !complete {
+            return;
+        }
+        let entry = self
+            .assemblies
+            .remove(&chunk.attachment_id)
+            .expect("present");
+        let Ok(data) = entry.assembler.finish() else {
+            return;
+        };
+        if let Some(list) = self.messages.get_mut(&entry.conversation.key()) {
+            for m in list.iter_mut().filter(|m| m.id == entry.message_id) {
+                if let MessageContent::Attachment { complete, .. } = &mut m.content {
+                    *complete = true;
+                }
+            }
+        }
+        out.events.push(Event::AttachmentComplete {
+            conversation: entry.conversation,
+            message_id: entry.message_id,
+            mime: entry.assembler.manifest.mime.clone(),
+            name: entry.assembler.manifest.name.clone(),
+            data,
+        });
+    }
+
+    // ───────────────────────────── persistence ─────────────────────────────
+
+    /// Serialise everything. Encrypt the result with a
+    /// [`VaultKey`](crate::vault::VaultKey) before it touches the disk.
+    pub fn export_state(&self) -> Zeroizing<Vec<u8>> {
+        let state = EngineState {
+            version: STATE_VERSION,
+            identity: self.identity.to_state(),
+            contacts: self
+                .contacts
+                .values()
+                .map(|c| ContactStore {
+                    card: c.card.clone(),
+                    nickname: c.nickname.clone(),
+                    status: c.status,
+                    sessions: c.sessions.iter().map(Session::pickle).collect(),
+                    confirmed: c.confirmed,
+                    added_at: c.added_at,
+                })
+                .collect(),
+            groups: self
+                .groups
+                .values()
+                .map(|g| GroupStore {
+                    state: g.state.clone(),
+                    outbound: g.outbound.as_ref().map(|o| OutboundStore {
+                        session: o.session.pickle(),
+                        created_at: o.created_at,
+                        messages: o.messages,
+                        members_fingerprint: o.members_fingerprint,
+                    }),
+                    inbound: g
+                        .inbound
+                        .iter()
+                        .map(|(k, s)| (k.clone(), s.pickle()))
+                        .collect(),
+                    left: g.left.iter().copied().collect(),
+                })
+                .collect(),
+            messages: self.messages.clone(),
+            assemblies: self
+                .assemblies
+                .values()
+                .map(|a| AssemblyStore {
+                    assembler: a.assembler.clone(),
+                    conversation: a.conversation.clone(),
+                    message_id: a.message_id.clone(),
+                })
+                .collect(),
+            orphan_chunks: self.orphan_chunks.clone(),
+            pending: self.pending.clone(),
+            settings: self.settings,
+        };
+        Zeroizing::new(serde_json::to_vec(&state).expect("state serialises"))
+    }
+
+    pub fn import_state(bytes: &[u8]) -> Result<Self> {
+        let state: EngineState = serde_json::from_slice(bytes).map_err(|_| Error::Vault)?;
+        if state.version != STATE_VERSION {
+            return Err(Error::Vault);
+        }
+        let mut engine = Self::with_identity(Identity::from_state(state.identity)?);
+        for c in state.contacts {
+            let token = c.card.token();
+            engine
+                .by_identity_key
+                .insert(c.card.identity_key, token.clone());
+            engine.contacts.insert(
+                token,
+                Contact {
+                    card: c.card,
+                    nickname: c.nickname,
+                    status: c.status,
+                    sessions: c.sessions.into_iter().map(Session::from_pickle).collect(),
+                    confirmed: c.confirmed,
+                    added_at: c.added_at,
+                },
+            );
+        }
+        for g in state.groups {
+            engine.groups.insert(
+                g.state.id,
+                Group {
+                    state: g.state,
+                    outbound: g.outbound.map(|o| OutboundGroup {
+                        session: GroupSession::from_pickle(o.session),
+                        created_at: o.created_at,
+                        messages: o.messages,
+                        members_fingerprint: o.members_fingerprint,
+                    }),
+                    inbound: g
+                        .inbound
+                        .into_iter()
+                        .map(|(k, p)| (k, InboundGroupSession::from_pickle(p)))
+                        .collect(),
+                    left: g.left.into_iter().collect(),
+                },
+            );
+        }
+        engine.messages = state.messages;
+        for a in state.assemblies {
+            engine.assemblies.insert(
+                a.assembler.manifest.id,
+                AssemblyEntry {
+                    assembler: a.assembler,
+                    conversation: a.conversation,
+                    message_id: a.message_id,
+                },
+            );
+        }
+        engine.orphan_chunks = state.orphan_chunks;
+        engine.pending = state.pending;
+        engine.settings = state.settings;
+        Ok(engine)
+    }
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(clippy::large_enum_variant)]
+enum Decrypted {
+    Payload(DirectBody),
+    NotYet,
+    Drop,
+}
+
+fn validate_text(text: &str) -> Result<String> {
+    let t = text.trim();
+    if t.is_empty() || t.chars().count() > MAX_TEXT_CHARS {
+        return Err(Error::TooLarge);
+    }
+    Ok(t.to_owned())
+}
+
+#[derive(Serialize, Deserialize)]
+struct EngineState {
+    version: u32,
+    identity: IdentityState,
+    contacts: Vec<ContactStore>,
+    groups: Vec<GroupStore>,
+    messages: BTreeMap<String, Vec<StoredMessage>>,
+    assemblies: Vec<AssemblyStore>,
+    orphan_chunks: Vec<EncryptedChunk>,
+    pending: Vec<Pending>,
+    settings: Settings,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ContactStore {
+    card: ContactCard,
+    nickname: String,
+    status: ContactStatus,
+    sessions: Vec<SessionPickle>,
+    confirmed: bool,
+    added_at: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct OutboundStore {
+    session: GroupSessionPickle,
+    created_at: u64,
+    messages: u32,
+    members_fingerprint: [u8; 32],
+}
+
+#[derive(Serialize, Deserialize)]
+struct GroupStore {
+    state: GroupState,
+    outbound: Option<OutboundStore>,
+    inbound: Vec<(String, InboundGroupSessionPickle)>,
+    left: Vec<[u8; 32]>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AssemblyStore {
+    assembler: Assembler,
+    conversation: Conversation,
+    message_id: String,
+}

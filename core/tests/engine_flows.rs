@@ -1,0 +1,397 @@
+//! End-to-end scenarios between engines, without a network: packets are
+//! handed over directly (in whatever order the test likes).
+
+use pippop_core::engine::GroupInfo;
+use pippop_core::vault::{KdfParams, VaultKey};
+use pippop_core::*;
+
+const T0: u64 = 1_800_000_000;
+
+/// Deliver packets to `to`, returning events and any packets it sends back.
+fn deliver(to: &mut Engine, packets: &[Packet], now: u64) -> (Vec<Event>, Vec<Packet>) {
+    let mut events = Vec::new();
+    let mut outgoing = Vec::new();
+    for p in packets {
+        if let Some(out) = to.receive(p, now) {
+            events.extend(out.events);
+            outgoing.extend(out.outgoing);
+        }
+    }
+    (events, outgoing)
+}
+
+fn texts(events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Message(StoredMessage {
+                content: MessageContent::Text(t),
+                ..
+            }) => Some(t.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn group_id(info: &GroupInfo) -> String {
+    info.id.clone()
+}
+
+#[test]
+fn one_sided_card_share_then_reply_with_receipts() {
+    let mut alice = Engine::new();
+    let mut bob = Engine::new();
+    // Only Alice scanned Bob's QR code.
+    let bob_t = alice.add_contact(&bob.my_card(), "Bob", T0).unwrap();
+    let (sent, packets) = alice.send_text(&bob_t, "Merhaba Bob!", T0).unwrap();
+    assert_eq!(sent.status, MessageStatus::Sent);
+
+    let (events, receipts) = deliver(&mut bob, &packets, T0 + 1);
+    let alice_t = alice.my_token();
+    assert!(matches!(&events[0], Event::ContactRequest { token } if *token == alice_t));
+    assert_eq!(texts(&events), ["Merhaba Bob!"]);
+    assert!(
+        receipts.is_empty(),
+        "no receipts to strangers until accepted"
+    );
+
+    bob.accept_contact(&alice_t).unwrap();
+    let (_, packets) = bob.send_text(&alice_t, "Selam Alice", T0 + 2).unwrap();
+    let (events, receipts) = deliver(&mut alice, &packets, T0 + 3);
+    assert_eq!(texts(&events), ["Selam Alice"]);
+    assert_eq!(receipts.len(), 1);
+
+    let (events, _) = deliver(&mut bob, &receipts, T0 + 4);
+    assert!(matches!(&events[0], Event::Delivered { .. }));
+    let convo = Conversation::Direct(alice_t);
+    assert_eq!(bob.messages(&convo)[1].status, MessageStatus::Delivered);
+}
+
+#[test]
+fn simultaneous_first_messages_and_long_conversation() {
+    let mut a = Engine::new();
+    let mut b = Engine::new();
+    let bt = a.add_contact(&b.my_card(), "", T0).unwrap();
+    let at = b.add_contact(&a.my_card(), "", T0).unwrap();
+    // Both write before either message arrives.
+    let (_, pa) = a.send_text(&bt, "from a", T0).unwrap();
+    let (_, pb) = b.send_text(&at, "from b", T0).unwrap();
+    assert_eq!(texts(&deliver(&mut b, &pa, T0).0), ["from a"]);
+    assert_eq!(texts(&deliver(&mut a, &pb, T0).0), ["from b"]);
+    for i in 0..30 {
+        let (_, p) = a.send_text(&bt, &format!("a{i}"), T0 + i).unwrap();
+        assert_eq!(texts(&deliver(&mut b, &p, T0 + i).0), [format!("a{i}")]);
+        let (_, p) = b.send_text(&at, &format!("b{i}"), T0 + i).unwrap();
+        assert_eq!(texts(&deliver(&mut a, &p, T0 + i).0), [format!("b{i}")]);
+    }
+}
+
+#[test]
+fn out_of_order_and_replayed_packets() {
+    let mut a = Engine::new();
+    let mut b = Engine::new();
+    let bt = a.add_contact(&b.my_card(), "", T0).unwrap();
+    let at = b.add_contact(&a.my_card(), "", T0).unwrap();
+    // Establish the session first, then reorder normal messages.
+    let (_, p) = a.send_text(&bt, "hello", T0).unwrap();
+    deliver(&mut b, &p, T0);
+    let (_, p) = b.send_text(&at, "hi", T0).unwrap();
+    deliver(&mut a, &p, T0);
+    let mut all = Vec::new();
+    for i in 0..5 {
+        all.extend(a.send_text(&bt, &format!("m{i}"), T0).unwrap().1);
+    }
+    all.reverse();
+    let (events, _) = deliver(&mut b, &all, T0);
+    let mut got = texts(&events);
+    got.sort();
+    assert_eq!(got, ["m0", "m1", "m2", "m3", "m4"]);
+    // Replaying the same packets shows nothing new.
+    let (events, _) = deliver(&mut b, &all, T0);
+    assert!(texts(&events).is_empty());
+}
+
+#[test]
+fn normal_message_overtaking_prekey_is_held_until_session_exists() {
+    let mut a = Engine::new();
+    let mut b = Engine::new();
+    let bt = a.add_contact(&b.my_card(), "", T0).unwrap();
+    let at = b.add_contact(&a.my_card(), "", T0).unwrap();
+    let (_, first) = a.send_text(&bt, "1", T0).unwrap();
+    deliver(&mut b, &first, T0);
+    // B replies; A sends a new message that will be a normal (non pre-key) one.
+    let (_, reply) = b.send_text(&at, "r", T0).unwrap();
+    deliver(&mut a, &reply, T0);
+    let (_, second) = a.send_text(&bt, "2", T0).unwrap();
+    assert_eq!(texts(&deliver(&mut b, &second, T0).0), ["2"]);
+}
+
+#[test]
+fn strangers_cannot_read_and_blocked_contacts_are_ignored() {
+    let mut a = Engine::new();
+    let mut b = Engine::new();
+    let mut eve = Engine::new();
+    let bt = a.add_contact(&b.my_card(), "", T0).unwrap();
+    let (_, p) = a.send_text(&bt, "secret", T0).unwrap();
+    assert!(
+        eve.receive(&p[0], T0).is_none(),
+        "relays cannot open other people's packets"
+    );
+    deliver(&mut b, &p, T0);
+    b.block_contact(&a.my_token()).unwrap();
+    let (_, p) = a.send_text(&bt, "still there?", T0).unwrap();
+    assert!(texts(&deliver(&mut b, &p, T0).0).is_empty());
+}
+
+#[test]
+fn group_chat_with_members_who_do_not_know_each_other() {
+    let mut alice = Engine::new();
+    let mut bob = Engine::new();
+    let mut carol = Engine::new();
+    let bt = alice.add_contact(&bob.my_card(), "Bob", T0).unwrap();
+    let ct = alice.add_contact(&carol.my_card(), "Carol", T0).unwrap();
+
+    let (info, invites) = alice
+        .create_group("Kamp", &[bt.clone(), ct.clone()], T0)
+        .unwrap();
+    assert!(info.i_am_admin);
+    let gid = group_id(&info);
+    let (eb, _) = deliver(&mut bob, &invites, T0);
+    let (ec, _) = deliver(&mut carol, &invites, T0);
+    assert!(
+        eb.iter().any(
+            |e| matches!(e, Event::GroupJoined(g) if g.name == "Kamp" && g.members.len() == 3)
+        )
+    );
+    assert!(ec.iter().any(|e| matches!(e, Event::GroupJoined(_))));
+    assert!(!ec.iter().any(|e| matches!(e, Event::ContactRequest { .. })));
+
+    // Alice writes: key distribution + message, delivered in reverse order.
+    let (_, mut p) = alice.send_group_text(&gid, "Herkese selam", T0).unwrap();
+    p.reverse();
+    assert_eq!(texts(&deliver(&mut bob, &p, T0).0), ["Herkese selam"]);
+    assert_eq!(texts(&deliver(&mut carol, &p, T0).0), ["Herkese selam"]);
+
+    // Bob writes; Carol has never met Bob, she only knows him from the group.
+    let (_, p) = bob.send_group_text(&gid, "Ben Bob", T0 + 1).unwrap();
+    let (events, _) = deliver(&mut carol, &p, T0 + 1);
+    assert_eq!(texts(&events), ["Ben Bob"]);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::ContactRequest { .. }))
+    );
+    assert_eq!(texts(&deliver(&mut alice, &p, T0 + 1).0), ["Ben Bob"]);
+
+    // Non-admins cannot change membership.
+    assert!(matches!(
+        bob.update_group_members(&gid, &[], std::slice::from_ref(&ct), T0),
+        Err(Error::NotGroupAdmin)
+    ));
+
+    // Alice removes Carol. Carol is told; new messages use a fresh key.
+    let (info, p) = alice
+        .update_group_members(&gid, &[], std::slice::from_ref(&ct), T0 + 2)
+        .unwrap();
+    assert_eq!(info.members.len(), 2);
+    deliver(&mut bob, &p, T0 + 2);
+    let (ec, _) = deliver(&mut carol, &p, T0 + 2);
+    assert!(ec.iter().any(|e| matches!(e, Event::GroupRemoved { .. })));
+    let (_, p) = bob.send_group_text(&gid, "Carol gitti", T0 + 3).unwrap();
+    assert!(texts(&deliver(&mut carol, &p, T0 + 3).0).is_empty());
+    assert_eq!(texts(&deliver(&mut alice, &p, T0 + 3).0), ["Carol gitti"]);
+}
+
+#[test]
+fn group_message_arriving_before_invite_is_held() {
+    let mut alice = Engine::new();
+    let mut bob = Engine::new();
+    let bt = alice.add_contact(&bob.my_card(), "", T0).unwrap();
+    let (info, invites) = alice.create_group("g", &[bt], T0).unwrap();
+    let (_, msg) = alice.send_group_text(&info.id, "early", T0).unwrap();
+    // Message and key arrive first, the invite last.
+    let (e1, _) = deliver(&mut bob, &msg, T0);
+    assert!(texts(&e1).is_empty());
+    let (e2, _) = deliver(&mut bob, &invites, T0);
+    assert_eq!(texts(&e2), ["early"]);
+}
+
+#[test]
+fn member_leaving_triggers_admin_update() {
+    let mut alice = Engine::new();
+    let mut bob = Engine::new();
+    let bt = alice.add_contact(&bob.my_card(), "", T0).unwrap();
+    let (info, invites) = alice.create_group("g", &[bt], T0).unwrap();
+    deliver(&mut bob, &invites, T0);
+    let p = bob.leave_group(&info.id, T0).unwrap();
+    let (events, update) = deliver(&mut alice, &p, T0);
+    assert!(events.iter().any(|e| matches!(e, Event::MemberLeft { .. })));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::GroupUpdated(g) if g.members.len() == 1))
+    );
+    assert_eq!(update.len(), 1, "the leaver is told about the final state");
+    assert!(bob.groups().is_empty());
+}
+
+#[test]
+fn attachments_direct_and_group_with_reordering() {
+    let mut a = Engine::new();
+    let mut b = Engine::new();
+    let bt = a.add_contact(&b.my_card(), "", T0).unwrap();
+    b.add_contact(&a.my_card(), "", T0).unwrap();
+    let data: Vec<u8> = (0..100_000u32).map(|i| (i % 253) as u8).collect();
+    let convo = Conversation::Direct(bt.clone());
+    let (msg, mut p) = a
+        .send_attachment(
+            &convo,
+            &data,
+            "application/pdf",
+            "rapor.pdf",
+            "oku",
+            None,
+            T0,
+        )
+        .unwrap();
+    assert!(matches!(
+        msg.content,
+        MessageContent::Attachment { complete: true, .. }
+    ));
+    assert_eq!(p.len(), 1 + 4);
+    p.reverse(); // chunks first, manifest last
+    let (events, _) = deliver(&mut b, &p, T0);
+    let done = events.iter().find_map(|e| match e {
+        Event::AttachmentComplete { data, name, .. } => Some((data.clone(), name.clone())),
+        _ => None,
+    });
+    assert_eq!(done, Some((data.clone(), "rapor.pdf".to_string())));
+    let at = a.my_token();
+    let stored = &b.messages(&Conversation::Direct(at))[0];
+    assert!(
+        matches!(&stored.content, MessageContent::Attachment { complete: true, caption, .. } if caption == "oku")
+    );
+
+    // Group photo.
+    let (info, inv) = a.create_group("foto", &[bt], T0).unwrap();
+    deliver(&mut b, &inv, T0);
+    let img = image_bytes();
+    let (_, p) = a
+        .send_photo(&Conversation::Group(info.id.clone()), &img, "", T0)
+        .unwrap();
+    let (events, _) = deliver(&mut b, &p, T0);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::AttachmentComplete { mime, .. } if mime == "image/jpeg"))
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::Message(StoredMessage {
+            content: MessageContent::Attachment {
+                thumbnail: Some(_),
+                ..
+            },
+            ..
+        })
+    )));
+}
+
+fn image_bytes() -> Vec<u8> {
+    use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+    let img = DynamicImage::ImageRgb8(RgbImage::from_fn(640, 480, |x, y| {
+        Rgb([x as u8, y as u8, 99])
+    }));
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+#[test]
+fn state_survives_save_and_restore_through_the_vault() {
+    let mut a = Engine::new();
+    let mut b = Engine::new();
+    let bt = a.add_contact(&b.my_card(), "Bob", T0).unwrap();
+    let at = b.add_contact(&a.my_card(), "", T0).unwrap();
+    let (_, p) = a.send_text(&bt, "before", T0).unwrap();
+    deliver(&mut b, &p, T0);
+    let (info, inv) = a.create_group("g", std::slice::from_ref(&bt), T0).unwrap();
+    deliver(&mut b, &inv, T0);
+    let (_, p) = a.send_group_text(&info.id, "g1", T0).unwrap();
+    deliver(&mut b, &p, T0);
+
+    // Save both to encrypted vaults and restore.
+    let key = VaultKey::create("çok gizli parola", KdfParams::INSECURE_FAST).unwrap();
+    let file_a = key.seal(&a.export_state()).unwrap();
+    let file_b = key.seal(&b.export_state()).unwrap();
+    assert!(!String::from_utf8_lossy(&file_a).contains("before"));
+    let (_, plain_a) = VaultKey::unlock("çok gizli parola", &file_a).unwrap();
+    let (_, plain_b) = VaultKey::unlock("çok gizli parola", &file_b).unwrap();
+    let mut a = Engine::import_state(&plain_a).unwrap();
+    let mut b = Engine::import_state(&plain_b).unwrap();
+
+    assert_eq!(a.my_token().to_string(), at.to_string());
+    assert_eq!(a.messages(&Conversation::Direct(bt.clone())).len(), 1);
+    let (_, p) = a.send_text(&bt, "after", T0 + 5).unwrap();
+    assert_eq!(texts(&deliver(&mut b, &p, T0 + 5).0), ["after"]);
+    let (_, p) = b.send_text(&at, "reply", T0 + 6).unwrap();
+    assert_eq!(texts(&deliver(&mut a, &p, T0 + 6).0), ["reply"]);
+    let (_, p) = a.send_group_text(&info.id, "g2", T0 + 7).unwrap();
+    assert_eq!(texts(&deliver(&mut b, &p, T0 + 7).0), ["g2"]);
+}
+
+#[test]
+fn files_from_strangers_are_not_downloaded() {
+    let mut stranger = Engine::new();
+    let mut b = Engine::new();
+    let bt = stranger.add_contact(&b.my_card(), "", T0).unwrap();
+    let data = vec![42u8; 70_000];
+    let (_, p) = stranger
+        .send_attachment(
+            &Conversation::Direct(bt),
+            &data,
+            "a/b",
+            "x",
+            "",
+            Some(vec![1, 2, 3]),
+            T0,
+        )
+        .unwrap();
+    let (events, _) = deliver(&mut b, &p, T0);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::ContactRequest { .. }))
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::Message(StoredMessage {
+            content: MessageContent::Attachment {
+                complete: false,
+                thumbnail: Some(_),
+                ..
+            },
+            ..
+        })
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::AttachmentComplete { .. }))
+    );
+}
+
+#[test]
+fn input_validation() {
+    let mut a = Engine::new();
+    let b = Engine::new();
+    assert!(matches!(
+        a.add_contact(&a.my_card(), "", T0),
+        Err(Error::SelfContact)
+    ));
+    assert!(a.add_contact("pippop1.garbage", "", T0).is_err());
+    let bt = a.add_contact(&b.my_card(), "", T0).unwrap();
+    assert!(a.send_text(&bt, "   ", T0).is_err());
+    assert!(a.send_text(&bt, &"x".repeat(8001), T0).is_err());
+    assert!(a.send_text(&bt, &"ğ".repeat(8000), T0).is_ok());
+}
