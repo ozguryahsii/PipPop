@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>PipPop</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7C3AED"/>
+      <stop offset="0.55" stop-color="#4F46E5"/>
+      <stop offset="1" stop-color="#0EA5A4"/>
+    </linearGradient>
+    <linearGradient id="pip" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7C3AED"/>
+      <stop offset="1" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="pop" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#14B8A6"/>
+      <stop offset="1" stop-color="#0E7490"/>
+    </linearGradient>
+  </defs>
+  <!-- app tile -->
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#bg)"/>
+  <!-- speech bubble -->
+  <path d="M512 210c-180 0-326 118-326 272 0 88 48 166 122 216l-30 106c-4 14 11 26 24 19l130-67c25 5 52 8 80 8 180 0 326-122 326-282S692 210 512 210z" fill="#fff"/>
+  <!-- hop trail: the message jumping device to device -->
+  <path d="M356 548 Q512 300 668 548" fill="none" stroke="#A5B4FC" stroke-width="26" stroke-linecap="round" stroke-dasharray="1 52"/>
+  <!-- pips -->
+  <circle cx="356" cy="556" r="66" fill="url(#pip)"/>
+  <circle cx="668" cy="556" r="66" fill="url(#pop)"/>
+  <!-- pop! -->
+  <g stroke="#14B8A6" stroke-width="20" stroke-linecap="round">
+    <line x1="752" y1="470" x2="778" y2="444"/>
+    <line x1="770" y1="540" x2="806" y2="536"/>
+    <line x1="700" y1="452" x2="708" y2="420"/>
+  </g>
+</svg>

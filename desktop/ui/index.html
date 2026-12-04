@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PipPop – Secure Messenger</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <!-- Lock / onboarding -->
+  <section id="lock" class="screen hidden">
+    <div class="lock-card">
+      <img src="logo.svg" alt="" class="lock-logo" />
+      <h1>PipPop</h1>
+      <p class="tagline">Secure Messenger</p>
+      <form id="create-form" class="hidden">
+        <p class="hint">Hiçbir bilgi istemiyoruz. Hesabın sadece bu cihazda, şifreli olarak tutulur.</p>
+        <input id="create-pass" type="password" placeholder="Parola (en az 8 karakter)" autocomplete="new-password" />
+        <input id="create-pass2" type="password" placeholder="Parolayı tekrar yaz" autocomplete="new-password" />
+        <p class="warn">Parolanı unutursan hesabın kurtarılamaz. Bunu bilen bir sunucu yok.</p>
+        <button type="submit" class="primary">Hesap oluştur</button>
+      </form>
+      <form id="unlock-form" class="hidden">
+        <input id="unlock-pass" type="password" placeholder="Parola" autocomplete="current-password" />
+        <button type="submit" class="primary">Kilidi aç</button>
+      </form>
+      <p id="lock-error" class="error"></p>
+      <p id="lock-busy" class="hint hidden">Anahtarlar hazırlanıyor…</p>
+    </div>
+  </section>
+
+  <!-- Main -->
+  <section id="main" class="screen hidden">
+    <aside id="sidebar">
+      <header class="side-head">
+        <img src="logo.svg" alt="" class="side-logo" />
+        <div class="me">
+          <strong>PipPop</strong>
+          <button id="me-token" class="link mono" title="Profilim ve QR kodum"></button>
+        </div>
+        <button id="settings-btn" class="icon" title="Ayarlar">⚙</button>
+      </header>
+      <div id="net" class="net">
+        <span id="net-lan" class="pill">Yerel ağ: 0</span>
+        <span id="net-tor" class="pill">Tor: kapalı</span>
+      </div>
+      <div class="side-actions">
+        <button id="add-contact-btn">+ Kişi ekle</button>
+        <button id="new-group-btn">+ Grup</button>
+      </div>
+      <div id="requests"></div>
+      <ul id="conv-list"></ul>
+    </aside>
+
+    <main id="chat">
+      <div id="empty" class="empty">
+        <img src="logo.svg" alt="" />
+        <h2>Mesajların cihazdan cihaza zıplar</h2>
+        <p>Bir kişi eklemek için arkadaşının kişi kartını yapıştır,<br />ya da kendi kartını onunla paylaş.</p>
+      </div>
+      <div id="chat-view" class="hidden">
+        <header class="chat-head">
+          <div class="chat-title">
+            <h2 id="chat-name"></h2>
+            <span id="chat-sub" class="mono sub"></span>
+          </div>
+          <label class="timer" title="Kaybolan mesajlar">
+            ⏱
+            <select id="timer-select">
+              <option value="0">Kapalı</option>
+              <option value="30">30 saniye</option>
+              <option value="300">5 dakika</option>
+              <option value="3600">1 saat</option>
+              <option value="28800">8 saat</option>
+              <option value="86400">1 gün</option>
+              <option value="604800">1 hafta</option>
+              <option value="2419200">4 hafta</option>
+            </select>
+          </label>
+          <button id="chat-menu-btn" class="icon" title="Seçenekler">⋯</button>
+        </header>
+        <div id="messages"></div>
+        <form id="composer">
+          <button type="button" id="attach-btn" class="icon" title="Fotoğraf veya dosya gönder">📎</button>
+          <textarea id="text" rows="1" placeholder="Mesaj yaz… (Enter: gönder, Shift+Enter: yeni satır)"></textarea>
+          <button type="submit" class="primary">Gönder</button>
+        </form>
+      </div>
+    </main>
+  </section>
+
+  <!-- Modal -->
+  <div id="modal" class="modal hidden">
+    <div class="modal-card">
+      <header><h3 id="modal-title"></h3><button id="modal-close" class="icon">✕</button></header>
+      <div id="modal-body"></div>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+</body>
+</html>

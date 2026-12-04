@@ -173,6 +173,7 @@ pub enum Event {
     AttachmentComplete {
         conversation: Conversation,
         message_id: String,
+        attachment_id: String,
         mime: String,
         name: String,
         #[serde(skip)]
@@ -1676,6 +1677,7 @@ impl Engine {
         out.events.push(Event::AttachmentComplete {
             conversation: entry.conversation,
             message_id: entry.message_id,
+            attachment_id: hex(&entry.assembler.manifest.id),
             mime: entry.assembler.manifest.mime.clone(),
             name: entry.assembler.manifest.name.clone(),
             data,

@@ -1,0 +1,109 @@
+//! PipPop – Secure Messenger, desktop app (Windows, macOS, Linux).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+mod net;
+mod state;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use tauri::Manager;
+
+use state::Shared;
+
+/// Start LAN discovery and Tor (as configured) for an unlocked account.
+pub fn start_network(shared: Arc<Shared>) {
+    let cfg = shared.config.lock().unwrap().clone();
+    let nonce = net::random_nonce();
+    let mut tasks = shared.tasks.lock().unwrap();
+    if cfg.lan {
+        tasks.push(tauri::async_runtime::spawn(net::lan::run(
+            shared.clone(),
+            nonce,
+        )));
+    }
+    if cfg.tor {
+        tasks.push(tauri::async_runtime::spawn(net::tor::run(
+            shared.clone(),
+            nonce,
+        )));
+    }
+    drop(tasks);
+    shared.emit_status();
+}
+
+fn data_dir(app: &tauri::App) -> std::path::PathBuf {
+    let base = app
+        .path()
+        .app_data_dir()
+        .expect("an application data directory");
+    // PIPPOP_PROFILE=name runs a second, separate account on the same
+    // computer (handy for trying PipPop out alone).
+    match std::env::var("PIPPOP_PROFILE") {
+        Ok(p)
+            if !p.is_empty()
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
+        {
+            base.join("profiles").join(p)
+        }
+        _ => base,
+    }
+}
+
+fn main() {
+    // Tor (Arti) uses rustls; pick its crypto backend explicitly.
+    // (Tor relays speak TLS 1.2/1.3 without post-quantum groups anyway; our
+    // own post-quantum protection lives in the message envelope.)
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let dir = data_dir(app);
+            std::fs::create_dir_all(&dir)?;
+            let shared = Shared::new(app.handle().clone(), dir);
+            app.manage(shared.clone());
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    shared.housekeeping().await;
+                }
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                let shared = window.state::<Arc<Shared>>().inner().clone();
+                tauri::async_runtime::block_on(shared.save_if_dirty());
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::status,
+            commands::create_account,
+            commands::unlock,
+            commands::lock,
+            commands::profile,
+            commands::contacts,
+            commands::add_contact,
+            commands::contact_action,
+            commands::conversations,
+            commands::messages,
+            commands::send_text,
+            commands::send_file,
+            commands::attachment_data,
+            commands::save_attachment,
+            commands::groups,
+            commands::create_group,
+            commands::update_group,
+            commands::leave_group,
+            commands::set_timer,
+            commands::delete_message,
+            commands::clear_conversation,
+            commands::set_config,
+            commands::receipts_enabled,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running PipPop");
+}

@@ -1,0 +1,404 @@
+//! Commands the UI can invoke. Every command returns a user-facing Turkish
+//! error string on failure.
+
+use std::sync::Arc;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use pippop_core::engine::{ContactInfo, GroupInfo};
+use pippop_core::util::unix_now;
+use pippop_core::{Conversation, ConversationSummary, Error, StoredMessage, Token};
+use qrcode::render::svg;
+use qrcode::{EcLevel, QrCode};
+use serde::Serialize;
+use tauri::State;
+
+use crate::state::{Config, NetStatus, Node, Sends, Shared};
+
+type S<'a> = State<'a, Arc<Shared>>;
+type R<T> = Result<T, String>;
+
+fn tr(e: Error) -> String {
+    match e {
+        Error::InvalidCard | Error::BadSignature => {
+            "Kişi kartı geçersiz. Kartın tamamını kopyaladığından emin ol.".into()
+        }
+        Error::SelfContact => "Kendi kartını ekleyemezsin.".into(),
+        Error::UnknownContact => "Kişi bulunamadı veya engellenmiş.".into(),
+        Error::UnknownGroup => "Grup bulunamadı.".into(),
+        Error::NotGroupAdmin => "Bunu sadece grup yöneticisi yapabilir.".into(),
+        Error::TooLarge => {
+            "Mesaj boş veya çok uzun (en fazla 8000 karakter, dosyalar en fazla 25 MB).".into()
+        }
+        Error::Image => "Fotoğraf okunamadı.".into(),
+        other => other.to_string(),
+    }
+}
+
+/// Run `f` on the unlocked node, then send whatever it produced.
+async fn with_node<T>(
+    shared: &Arc<Shared>,
+    f: impl FnOnce(&Shared, &mut Node, &mut Sends) -> R<T>,
+) -> R<T> {
+    let mut sends = Vec::new();
+    let result = {
+        let mut guard = shared.node.lock().await;
+        let node = guard.as_mut().ok_or("Uygulama kilitli.")?;
+        let r = f(shared, node, &mut sends);
+        node.dirty = true;
+        r
+    };
+    shared.dispatch(sends);
+    result
+}
+
+#[derive(Serialize)]
+pub struct Status {
+    has_account: bool,
+    unlocked: bool,
+    token: Option<String>,
+    net: NetStatus,
+    config: Config,
+}
+
+#[tauri::command]
+pub async fn status(state: S<'_>) -> R<Status> {
+    let guard = state.node.lock().await;
+    Ok(Status {
+        has_account: state.has_account(),
+        unlocked: guard.is_some(),
+        token: guard.as_ref().map(|n| n.engine.my_token().to_string()),
+        net: state.status.lock().unwrap().clone(),
+        config: state.config.lock().unwrap().clone(),
+    })
+}
+
+#[tauri::command]
+pub async fn create_account(state: S<'_>, passphrase: String) -> R<()> {
+    if passphrase.chars().count() < 8 {
+        return Err("Parola en az 8 karakter olmalı.".into());
+    }
+    state.create_account(&passphrase).await?;
+    crate::start_network(state.inner().clone());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn unlock(state: S<'_>, passphrase: String) -> R<()> {
+    state.unlock(&passphrase).await?;
+    crate::start_network(state.inner().clone());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn lock(state: S<'_>) -> R<()> {
+    state.lock().await;
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub struct Profile {
+    token: String,
+    card: String,
+    qr_svg: String,
+    onion: Option<String>,
+}
+
+#[tauri::command]
+pub async fn profile(state: S<'_>) -> R<Profile> {
+    with_node(&state, |_, node, _| {
+        let card = node.engine.my_card();
+        let qr = QrCode::with_error_correction_level(card.as_bytes(), EcLevel::L)
+            .map(|c| {
+                c.render::<svg::Color<'_>>()
+                    .min_dimensions(320, 320)
+                    .quiet_zone(true)
+                    .build()
+            })
+            .unwrap_or_default();
+        Ok(Profile {
+            token: node.engine.my_token().to_string(),
+            card,
+            qr_svg: qr,
+            onion: node.engine.my_onion().map(str::to_owned),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn contacts(state: S<'_>) -> R<Vec<ContactInfo>> {
+    with_node(&state, |_, node, _| Ok(node.engine.contacts())).await
+}
+
+#[tauri::command]
+pub async fn add_contact(state: S<'_>, card: String, nickname: String) -> R<String> {
+    with_node(&state, |_, node, _| {
+        node.engine
+            .add_contact(&card, &nickname, unix_now())
+            .map(|t| t.to_string())
+            .map_err(tr)
+    })
+    .await
+}
+
+fn token(s: &str) -> Token {
+    serde_json::from_value(serde_json::Value::String(s.to_owned())).expect("token is a string")
+}
+
+#[tauri::command]
+pub async fn contact_action(
+    state: S<'_>,
+    token_str: String,
+    action: String,
+    nickname: Option<String>,
+) -> R<()> {
+    let t = token(&token_str);
+    let removed = with_node(&state, |_, node, _| {
+        let e = &mut node.engine;
+        match action.as_str() {
+            "accept" => e.accept_contact(&t).map_err(tr)?,
+            "block" => e.block_contact(&t).map_err(tr)?,
+            "rename" => e
+                .rename_contact(&t, nickname.as_deref().unwrap_or(""))
+                .map_err(tr)?,
+            "remove" => {
+                let removed = e.clear_conversation(&Conversation::Direct(t.clone()));
+                e.remove_contact(&t).map_err(tr)?;
+                return Ok(removed);
+            }
+            _ => return Err("Bilinmeyen işlem.".into()),
+        }
+        Ok(Vec::new())
+    })
+    .await?;
+    state.remove_files(&removed);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn conversations(state: S<'_>) -> R<Vec<ConversationSummary>> {
+    with_node(&state, |_, node, _| Ok(node.engine.conversations())).await
+}
+
+#[tauri::command]
+pub async fn messages(state: S<'_>, conversation: Conversation) -> R<Vec<StoredMessage>> {
+    with_node(&state, |_, node, _| {
+        Ok(node.engine.messages(&conversation).to_vec())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn send_text(state: S<'_>, conversation: Conversation, text: String) -> R<StoredMessage> {
+    with_node(&state, |_, node, sends| {
+        let now = unix_now();
+        let (msg, packets) = match &conversation {
+            Conversation::Direct(t) => node.engine.send_text(t, &text, now),
+            Conversation::Group(g) => node.engine.send_group_text(g, &text, now),
+        }
+        .map_err(tr)?;
+        Shared::originate(node, packets, sends);
+        Ok(msg)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn send_file(
+    state: S<'_>,
+    conversation: Conversation,
+    path: String,
+    caption: String,
+) -> R<StoredMessage> {
+    let path = std::path::PathBuf::from(path);
+    let data = tokio::fs::read(&path)
+        .await
+        .map_err(|_| "Dosya okunamadı.".to_string())?;
+    if data.len() > pippop_core::attachment::MAX_ATTACHMENT_SIZE {
+        return Err("Dosya en fazla 25 MB olabilir.".into());
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "dosya".into());
+    let mime = infer::get(&data)
+        .map(|k| k.mime_type().to_owned())
+        .unwrap_or_else(|| "application/octet-stream".into());
+    // Photos: strip EXIF/GPS and downscale before anything leaves the device.
+    let prepared = if matches!(mime.as_str(), "image/jpeg" | "image/png" | "image/webp") {
+        let photo = tokio::task::spawn_blocking(move || pippop_core::media::prepare_photo(&data))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(tr)?;
+        (
+            photo.jpeg,
+            "image/jpeg".to_owned(),
+            "foto.jpg".to_owned(),
+            Some(photo.thumbnail),
+        )
+    } else {
+        (data, mime, name, None)
+    };
+    let (bytes, mime, name, thumb) = prepared;
+    with_node(&state, move |shared, node, sends| {
+        let (msg, packets) = node
+            .engine
+            .send_attachment(
+                &conversation,
+                &bytes,
+                &mime,
+                &name,
+                &caption,
+                thumb,
+                unix_now(),
+            )
+            .map_err(tr)?;
+        if let pippop_core::MessageContent::Attachment { attachment_id, .. } = &msg.content {
+            shared.store_file(node, attachment_id, &bytes);
+        }
+        Shared::originate(node, packets, sends);
+        Ok(msg)
+    })
+    .await
+}
+
+/// File contents as base64 (for showing pictures).
+#[tauri::command]
+pub async fn attachment_data(state: S<'_>, attachment_id: String) -> R<Option<String>> {
+    with_node(&state, |shared, node, _| {
+        Ok(shared
+            .load_file(node, &attachment_id)
+            .map(|d| STANDARD.encode(d)))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_attachment(state: S<'_>, attachment_id: String, dest: String) -> R<()> {
+    let data = with_node(&state, |shared, node, _| {
+        shared
+            .load_file(node, &attachment_id)
+            .ok_or_else(|| "Dosya henüz tamamlanmadı.".to_string())
+    })
+    .await?;
+    tokio::fs::write(dest, data)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn groups(state: S<'_>) -> R<Vec<GroupInfo>> {
+    with_node(&state, |_, node, _| Ok(node.engine.groups())).await
+}
+
+#[tauri::command]
+pub async fn create_group(state: S<'_>, name: String, members: Vec<String>) -> R<GroupInfo> {
+    if name.trim().is_empty() {
+        return Err("Grup adı boş olamaz.".into());
+    }
+    with_node(&state, |_, node, sends| {
+        let members: Vec<Token> = members.iter().map(|m| token(m)).collect();
+        let (info, packets) = node
+            .engine
+            .create_group(&name, &members, unix_now())
+            .map_err(tr)?;
+        Shared::originate(node, packets, sends);
+        Ok(info)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_group(
+    state: S<'_>,
+    group_id: String,
+    add: Vec<String>,
+    remove: Vec<String>,
+) -> R<GroupInfo> {
+    with_node(&state, |_, node, sends| {
+        let add: Vec<Token> = add.iter().map(|m| token(m)).collect();
+        let remove: Vec<Token> = remove.iter().map(|m| token(m)).collect();
+        let (info, packets) = node
+            .engine
+            .update_group_members(&group_id, &add, &remove, unix_now())
+            .map_err(tr)?;
+        Shared::originate(node, packets, sends);
+        Ok(info)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn leave_group(state: S<'_>, group_id: String) -> R<()> {
+    let removed = with_node(&state, |_, node, sends| {
+        let packets = node.engine.leave_group(&group_id, unix_now()).map_err(tr)?;
+        Shared::originate(node, packets, sends);
+        Ok(node
+            .engine
+            .clear_conversation(&Conversation::Group(group_id.clone())))
+    })
+    .await?;
+    state.remove_files(&removed);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_timer(state: S<'_>, conversation: Conversation, secs: u32) -> R<StoredMessage> {
+    with_node(&state, |_, node, sends| {
+        let (msg, packets) = node
+            .engine
+            .set_timer(&conversation, secs, unix_now())
+            .map_err(tr)?;
+        Shared::originate(node, packets, sends);
+        Ok(msg)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_message(state: S<'_>, conversation: Conversation, id: String) -> R<()> {
+    let removed = with_node(&state, |_, node, _| {
+        Ok(node.engine.delete_message(&conversation, &id))
+    })
+    .await?;
+    if let Some(r) = removed {
+        state.remove_files(&[r]);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn clear_conversation(state: S<'_>, conversation: Conversation) -> R<()> {
+    let removed = with_node(&state, |_, node, _| {
+        Ok(node.engine.clear_conversation(&conversation))
+    })
+    .await?;
+    state.remove_files(&removed);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_config(state: S<'_>, lan: bool, tor: bool, receipts: bool) -> R<()> {
+    {
+        let mut c = state.config.lock().unwrap();
+        c.lan = lan;
+        c.tor = tor;
+    }
+    state.save_config();
+    with_node(&state, |_, node, _| {
+        node.engine.settings.send_receipts = receipts;
+        Ok(())
+    })
+    .await?;
+    // Restart networking with the new switches.
+    state.stop_network();
+    state.set_tor_status("off", "");
+    crate::start_network(state.inner().clone());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn receipts_enabled(state: S<'_>) -> R<bool> {
+    with_node(&state, |_, node, _| Ok(node.engine.settings.send_receipts)).await
+}
