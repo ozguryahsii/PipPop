@@ -1,124 +1,177 @@
 # PipPop – Secure Messenger
 
+<img src="branding/logo.svg" width="96" alt="PipPop logosu">
+
 Tamamen anonim, sunucusuz, uçtan uca şifreli mesajlaşma. Mesajlar cihazdan
-cihaza zıplayarak (Bluetooth / Wi-Fi / yerel ağ, ileride Tor) iletilir.
+cihaza zıplayarak yerel ağ (Wi-Fi/kablo) ve **Tor** üzerinden iletilir.
 
 - **Hiçbir bilgi istenmez.** Hesap = cihazda üretilen anahtarlar. Telefon,
   e-posta, isim yok.
 - **Hiç sunucu yok.** Kişi ekleme yalnızca QR kodu veya kart metnini
-  kopyala-yapıştır ile yapılır.
-- **Aracılar hiçbir şey göremez.** Mesajı taşıyan yabancı cihazlar içeriği,
+  kopyala-yapıştır ile yapılır. Kullanıcı dizini yoktur.
+- **Aracılar hiçbir şey göremez.** Mesajı taşıyan cihazlar içeriği,
   göndereni ve alıcıyı göremez.
+- **Kuantum sonrası koruma.** Mesh zarfı X-Wing (ML-KEM-768 + X25519) ile
+  mühürlenir.
+- **Kaybolan mesajlar.** Her sohbet penceresinde süre seçilir (30 sn – 4 hafta).
+- **Açık kaynak:** GPL-3.0-or-later.
+
+## Kurulum (test sürümü)
+
+Kurulum dosyaları GitHub Actions'ta otomatik üretilir (`installers`
+iş akışı → *Artifacts*).
+
+**Windows (.msi):** Dosya henüz kod-imzalı değil. "Windows bilgisayarınızı
+korudu" uyarısında **Ek bilgi → Yine de çalıştır** deyin. İlk açılışta
+Windows Güvenlik Duvarı izin isterse **Özel ağlar**a izin verin (aynı
+ağdaki arkadaşlarınızı bulmak için gerekli).
+
+**macOS (.dmg, Apple Silicon + Intel):** Uygulamayı Applications'a sürükleyin.
+Apple'a kayıtlı imza olmadığı için ilk açılışta **sağ tık → Aç** deyin
+(veya Sistem Ayarları → Gizlilik ve Güvenlik → *Yine de Aç*). "Yerel ağdaki
+cihazları bulma" izni sorulursa **İzin Ver** deyin.
+
+macOS bazen indirilen dosyayı "hasarlı" diye gösterir. O durumda Terminal'de:
+
+```bash
+xattr -cr /Applications/PipPop.app
+```
+
+### İki kişiyle deneme
+
+1. İki bilgisayara kurun, ikisinde de parola belirleyip hesap açın.
+2. Birinde token'a (sol üst) tıklayın → **Kartımı kopyala**. Kartı diğer
+   kişiye herhangi bir yoldan gönderin.
+3. Diğerinde **+ Kişi ekle** → kartı yapıştırın → mesaj yazın.
+4. İlk bilgisayarda **Yeni kişi isteği** çıkar → **Kabul et**.
+
+- Aynı Wi-Fi'deyseniz sol üstte **Yerel ağ: 1** görünür ve mesajlar anında
+  gider.
+- Farklı yerlerdeyseniz **Tor** kullanılır. Tor ilk açılışta 1–3 dakikada
+  hazır olur. Kartınıza Tor adresiniz eklenir ve kişilerinize otomatik
+  iletilir. Bu yüzden ilk tanışmayı Tor hazır olduktan sonra yapmak en
+  kolayıdır. Tor'da mesajlar birkaç saniye gecikebilir.
+
+Tek bilgisayarda iki profil denemek için (geliştiriciler):
+`PIPPOP_PROFILE=ikinci ./PipPop`
 
 ## Durum
 
 | Aşama | Durum |
 |---|---|
-| 1. Rust çekirdek: kimlik, şifreleme, grup, dosya, kasa, mesh yönlendirme | ✅ bu sürüm |
-| 2. Masaüstü uygulama (Flutter, Windows + macOS) | ⏳ sırada |
-| 3. Yerel ağ (LAN/Wi-Fi) mesh taşıma + simülasyon ekranı | ⏳ |
-| 4. Tor taşıma (uzak mesafe, anonim) | ⏳ |
-| 5. GitHub Actions ile `.exe` / `.dmg` kurulum dosyaları | ⏳ |
-| 6. Bluetooth LE mesh | ⏳ |
-| 7. Android, ardından iOS | ⏳ |
-| 8. Bağımsız güvenlik denetimi | ⏳ |
+| Rust çekirdek: kimlik, şifreleme, grup, dosya, kasa, mesh yönlendirme | ✅ |
+| Kuantum sonrası zarf (X-Wing), spam koruması (iş kanıtı + hız sınırı) | ✅ |
+| Kaybolan mesajlar (sohbet başına süre) | ✅ |
+| Masaüstü uygulama (Tauri; Windows .msi, macOS .dmg) | ✅ |
+| Yerel ağ taşıma (otomatik keşif) | ✅ |
+| Tor taşıma (gömülü Arti, onion servis) | ✅ (gerçek ağda test edilmeli) |
+| Bluetooth LE mesh | ⏳ (mobil ile birlikte) |
+| Android, ardından iOS | ⏳ |
+| Bağımsız güvenlik denetimi | ⏳ bkz. [SECURITY.md](SECURITY.md) |
 
 ## Mimari
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│ Uygulama (Flutter – Windows, macOS, sonra Android/iOS)        │
+│ desktop/  Tauri uygulaması (Windows, macOS, Linux)            │
+│   ui/        arayüz (HTML/CSS/JS, sıkı CSP)                   │
+│   net/lan    UDP yayın ile keşif + TCP bağlantı               │
+│   net/tor    gömülü Arti: kendi onion servisin + kişilere arama│
 ├──────────────────────────────────────────────────────────────┤
-│ core/  (Rust, tüm platformlarda ortak)                        │
+│ core/  (Rust, tüm platformlarda ortak – mobil de bunu kullanacak)│
 │   identity   anahtarlar, token kullanıcı adı, kişi kartı      │
-│   engine     kişiler, Olm oturumları, gruplar, geçmiş         │
+│   engine     kişiler, Olm oturumları, gruplar, geçmiş, süreler│
 │   protocol   şifreli mesaj formatları                         │
-│   envelope   mühürlü mesh paketi (HPKE) + boyut gizleme       │
+│   envelope   mühürlü mesh paketi (HPKE/X-Wing) + iş kanıtı    │
 │   attachment parçalı şifreli dosya aktarımı                   │
 │   media      fotoğraf: EXIF/GPS silme, küçültme               │
 │   vault      cihazdaki şifreli kasa (Argon2id)                │
-│   mesh       sakla-taşı-ilet (store-carry-forward) yönlendirme│
-├──────────────────────────────────────────────────────────────┤
-│ Taşıma: yerel ağ · Bluetooth LE · Wi-Fi · Tor                 │
+│   mesh       sakla-taşı-ilet yönlendirme + hız sınırı         │
 └──────────────────────────────────────────────────────────────┘
 ```
 
+Masaüstü için başta Flutter düşünülmüştü; Tauri seçildi çünkü Rust
+çekirdeği doğrudan (köprü katmanı olmadan) kullanıyor, küçük `.msi`/`.dmg`
+üretiyor ve ileride Android/iOS'u da destekliyor.
+
 ## Kimlik ve token
 
-Hesap oluştururken cihazda dört anahtar üretilir:
+Hesap oluştururken cihazda şu anahtarlar üretilir: **Ed25519** imza,
+**Curve25519** kimlik, **Curve25519** ön-anahtar ve **X-Wing** gelen kutusu
+anahtarı (ML-KEM-768 + X25519).
 
-- **Ed25519** imza anahtarı
-- **Curve25519** kimlik anahtarı
-- **Curve25519** ön-anahtar (pre-key)
-- **X25519** gelen kutusu anahtarı
+**Kişi kartı** (`pippop2.…`) bu açık anahtarları, (varsa) imzalı Tor
+adresini ve bir imzayı içerir. Paylaşılan şey budur.
 
-**Kişi kartı** (`pippop1.…`) bu dört açık anahtarı ve bir imzayı içerir;
-yaklaşık 260 karakterdir, QR koduna rahatça sığar. Paylaşılan şey budur.
-
-**Token** (`PIP-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`) bu anahtarların 120 bitlik
-parmak izidir. Bir yerde aranmaz, çünkü sunucu yok. Yüz yüze veya telefonda
-"doğru kişiyi mi ekledim?" diye karşılaştırmak içindir.
-
-Kartı sadece bir tarafın taraması yeterlidir. İlk mesaj göndericinin kartını
-da taşır; alıcı bunu bir **kişi isteği** olarak görür ve kabul eder ya da
-engeller.
+**Token** (`PIP-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`) anahtarların 120 bitlik
+parmak izidir. Bir yerde aranmaz; yüz yüze veya telefonda "doğru kişiyi mi
+ekledim?" diye karşılaştırmak içindir. Tor adresi değişse de token değişmez.
 
 ## Şifreleme
 
 | Ne | Nasıl |
 |---|---|
-| Birebir mesaj | **Olm**: 3DH anahtar anlaşması + **Double Ratchet**. Her mesaj ayrı anahtarla şifrelenir; ileriye dönük gizlilik (forward secrecy) ve ele geçirme sonrası iyileşme sağlar. |
-| Grup mesajı | **Megolm** (Sender Keys): her üyenin kendi zincir anahtarı vardır ve birebir kanallardan dağıtılır. Üye çıkınca/çıkarılınca anahtarlar yenilenir. Üye listesi yönetici tarafından **Ed25519 ile imzalanır**. |
-| Mesh zarfı | **HPKE** (RFC 9180, X25519 + HKDF-SHA256 + ChaCha20-Poly1305), her pakette yeni geçici anahtar. Pakette **alıcı ve gönderici alanı yoktur**: her cihaz her paketi kendi anahtarıyla açmayı dener, sadece gerçek alıcı başarır. İçerik sabit boyutlara (256 B … 64 KiB) doldurulur. |
-| Fotoğraf/dosya | Rastgele 256 bit anahtar, **XChaCha20-Poly1305**, 30 KiB'lik parçalar. Sıra, sayı ve son parça doğrulanır; SHA-256 ile bütünlük kontrolü yapılır. Fotoğraflar yeniden kodlanır, **EXIF/GPS silinir**. |
-| Cihazdaki veriler | **Argon2id** (64 MiB, 3 tur) ile paroladan türetilen anahtar + XChaCha20-Poly1305. |
+| Birebir mesaj | **Olm**: 3DH + **Double Ratchet**. Her mesaj ayrı anahtarla şifrelenir; ileriye dönük gizlilik ve ele geçirme sonrası iyileşme. |
+| Grup mesajı | **Megolm**: üyelerin zincir anahtarları birebir kanallardan dağıtılır, üye çıkınca yenilenir. Üye listesi yönetici tarafından **Ed25519 ile imzalanır**. En fazla 32 üye. |
+| Mesh zarfı | **HPKE** (RFC 9180) + **X-Wing** KEM (ML-KEM-768 + X25519, kuantum sonrası), HKDF-SHA256, ChaCha20-Poly1305. Pakette **alıcı ve gönderici alanı yoktur**; içerik sabit boyutlara doldurulur. |
+| Fotoğraf/dosya | Rastgele anahtar, **XChaCha20-Poly1305**, 30 KiB parçalar, SHA-256 bütünlük. Fotoğraflar yeniden kodlanır, **EXIF/GPS silinir**. En fazla 25 MB. |
+| Cihazdaki veriler | **Argon2id** (64 MiB, 3 tur) + XChaCha20-Poly1305. |
 
-Olm ve Megolm için kendi şifrelememizi yazmadık. Matrix/Element'in
-kullandığı, bağımsız güvenlik denetiminden geçmiş
-[vodozemac](https://github.com/matrix-org/vodozemac) kütüphanesini
-kullanıyoruz.
+Olm/Megolm için Matrix'in bağımsız denetimden geçmiş
+[vodozemac](https://github.com/matrix-org/vodozemac) kütüphanesi, HPKE için
+RustCrypto [`hpke`](https://github.com/rozbb/rust-hpke) kullanılır.
+
+## Spam koruması
+
+- **İş kanıtı:** Her paket, gönderen cihazda küçük bir hesaplama (16–18 bit
+  SHA-256) gerektirir. Normal kullanıcı fark etmez; ağı milyonlarca paketle
+  doldurmak pahalı hale gelir.
+- **Hız sınırı:** Her bağlantıya bir jeton kovası (600 paket ani, 10/sn).
+- **Depo payı:** Tek bir bağlantıdan gelen paketler deponun en fazla
+  ¼'ünü kaplayabilir.
+- **Bağlantı sınırı:** Aynı anda en fazla 48 bağlantı, 16 yarım el sıkışma.
+- Yabancılardan (kabul edilmemiş kişi) gelen dosyalar indirilmez.
+
+## Kaybolan mesajlar
+
+Sohbet başlığındaki ⏱ menüsünden süre seçilir. Süre iki tarafa da
+(gruplarda tüm üyelere) iletilir ve sohbette not olarak görünür. Süresi
+dolan mesajlar ve ekleri iki cihazdan da silinir. Not: karşı taraf ekran
+görüntüsü alabilir veya değiştirilmiş bir uygulama kullanabilir; bu her
+mesajlaşma uygulaması için geçerlidir.
 
 ## Mesh nasıl çalışır?
 
-İki cihaz karşılaştığında şu üç adım işler:
-
-1. **Have:** "Bende şu paketler var."
-2. **Want:** "Şunlar bende yok."
-3. **Packet:** Eksik paketler aktarılır.
-
-Her cihaz paketleri süreleri dolana kadar (varsayılan 3 gün, en fazla 7 gün,
-en fazla 24 sıçrama) taşır ve karşılaştığı herkese iletir. Kendine gelen
-paketleri de iletmeye devam eder; böylece dışarıdan bakan biri hangi cihazın
-alıcı olduğunu anlayamaz.
-
-Simülasyon testinde 40 cihaz bir parkta rastgele dolaşıyor. Birbirine hiç
-yaklaşmayan iki kişi arasında mesaj, simüle edilmiş ~1,5 saatte ulaştı ve
-teslim bildirimi geri döndü. Aradaki 38 cihaz paketleri taşıdı ama hiçbirini
-açamadı.
+İki cihaz karşılaştığında: **Have** ("bende bunlar var") → **Want** ("şunlar
+bende yok") → **Packet**. Paketler süresi dolana kadar (varsayılan 3 gün, en
+fazla 7 gün, en fazla 24 sıçrama) taşınır. Simülasyon testinde 40 cihaz bir
+parkta dolaşıyor; birbirine hiç yaklaşmayan iki kişi arasında mesaj iletilip
+teslim bildirimi geri dönüyor, aradaki cihazlar hiçbir paketi açamıyor.
 
 ## Bilinen sınırlar (dürüst liste)
 
-- **Henüz bağımsız güvenlik denetimi yapılmadı.** Gerçek gizlilik gerektiren
-  durumlarda bu sürüme güvenmeyin.
-- Kuantum sonrası (post-quantum) koruma henüz yok. vodozemac ve HPKE bunu
-  eklemeye hazır (X-Wing); paket boyutunu büyüttüğü için sonraki aşamaya
-  bırakıldı.
-- Kartta paylaşılan ön-anahtar sabittir. Bu sadece *ilk* mesajın ileriye
-  dönük gizliliğini zayıflatır; sonraki mesajlar Double Ratchet ile
-  korunur. Yüz yüze QR taramada tek kullanımlık anahtar eklemek planlanıyor.
-- Mesh'te spam/taşma koruması (hız sınırı, iş kanıtı) henüz yok.
-- Kişi isteği aşamasındaki birinden gelen dosyalar otomatik indirilmez, sadece
-  önizleme gösterilir.
-- Mesaj geçmişi şimdilik tek bir şifreli dosyada tutuluyor; büyük
-  geçmişler için şifreli veritabanına geçilecek.
+Ayrıntılı tehdit modeli: [SECURITY.md](SECURITY.md).
+
+- **Bağımsız güvenlik denetimi henüz yapılmadı.** Bir iç inceleme yapıldı;
+  gerçek bir denetim üçüncü bir firma tarafından yapılmalı.
+- Kuantum sonrası koruma dış katmandadır (X-Wing). İçteki Olm/Megolm klasik
+  kriptografidir; ileride bir saldırgan hem trafiği kaydedip hem de gelen
+  kutusu anahtarını çalarsa koruma klasik seviyeye düşer.
+- Kurulum dosyaları kod-imzalı değil (yukarıdaki uyarılar).
+- Yerel ağda PipPop çalıştığınız görülebilir (kimliğiniz değil).
+- Bluetooth ve mobil uygulamalar henüz yok.
 
 ## Geliştirme
 
 ```bash
-cargo test -p pippop-core                     # tüm testler
+cargo test --workspace                        # tüm testler
 cargo test -p pippop-core --release \
   --test mesh_simulation -- --nocapture       # kalabalık simülasyonu
+cd desktop && cargo tauri dev                 # masaüstü uygulamayı çalıştır
 ```
 
-Her gönderimde testler GitHub Actions'ta Windows, macOS ve Linux'ta
-otomatik çalışır.
+Linux'ta masaüstü derlemesi için `libwebkit2gtk-4.1-dev` gerekir.
+
+## Lisans
+
+GPL-3.0-or-later. Bkz. [LICENSE](LICENSE).

@@ -26,6 +26,13 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Close a link that has been silent this long (the other side sends
 /// nothing when it has nothing new, so this is generous).
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// Upper bound on simultaneous links. Each link gets its own spam budget in
+/// the router, so without a cap one machine could open thousands of links
+/// and multiply its share.
+const MAX_PEERS: usize = 48;
+/// Connections still in the hello exchange; stops a flood of half-open
+/// connections from piling up.
+static HANDSHAKES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
 
 pub type Nonce = [u8; 16];
 
@@ -70,13 +77,20 @@ pub async fn run_connection<S>(
 {
     let mut shutdown = shared.shutdown.subscribe();
     shutdown.borrow_and_update();
+    let Ok(permit) = HANDSHAKES.try_acquire() else {
+        return;
+    };
     let their_nonce =
         match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(&mut stream, &my_nonce)).await {
             Ok(Ok(n)) => n,
             _ => return,
         };
+    drop(permit);
     if their_nonce == my_nonce {
         return; // talking to ourselves
+    }
+    if shared.peer_count() >= MAX_PEERS {
+        return;
     }
     let label = label.unwrap_or_else(|| hex(&their_nonce));
     if shared.has_peer_label(kind, &label) {

@@ -329,6 +329,10 @@ impl Shared {
         (id, rx)
     }
 
+    pub fn peer_count(&self) -> usize {
+        self.peers.lock().unwrap().len()
+    }
+
     pub fn has_peer_label(&self, kind: PeerKind, label: &str) -> bool {
         self.peers
             .lock()
