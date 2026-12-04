@@ -1,0 +1,56 @@
+name: installers
+
+# Builds the desktop installers: .msi for Windows and a universal .dmg for
+# macOS (Apple Silicon + Intel). Download them from the run's "Artifacts".
+
+on:
+  push:
+    paths:
+      - "core/**"
+      - "desktop/**"
+      - "Cargo.*"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-msi
+            os: windows-latest
+            args: --bundles msi
+            targets: ""
+            out: target/release/bundle/msi/*.msi
+          - name: macos-dmg
+            os: macos-latest
+            args: --target universal-apple-darwin --bundles dmg
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            out: target/universal-apple-darwin/release/bundle/dmg/*.dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Tauri CLI
+        run: npm install -g @tauri-apps/cli@^2
+      - name: Build installer
+        working-directory: desktop
+        run: tauri build ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PipPop-${{ matrix.name }}
+          path: ${{ matrix.out }}
+          if-no-files-found: error
