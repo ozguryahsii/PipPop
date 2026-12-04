@@ -4145,6 +4145,7 @@ dependencies = [
  "getrandom 0.4.3",
  "if-addrs",
  "infer 0.19.0",
+ "liblzma",
  "pippop-core",
  "qrcode",
  "rustls",
