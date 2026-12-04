@@ -18,8 +18,12 @@ pub type MessageId = [u8; 16];
 pub type GroupId = [u8; 16];
 
 pub const MAX_TEXT_CHARS: usize = 8000;
-pub const MAX_GROUP_MEMBERS: usize = 64;
+/// Bounded by the envelope size: a group state carries every member's card
+/// (about 1.5 KB each with the post-quantum inbox key).
+pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const MAX_GROUP_NAME_CHARS: usize = 80;
+/// Longest disappearing-message timer: four weeks.
+pub const MAX_TIMER_SECS: u32 = 28 * 24 * 3600;
 
 /// The plaintext of a sealed envelope. Only the recipient ever sees this.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -62,17 +66,27 @@ pub struct DirectPayload {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum DirectBody {
+    /// `timer`: seconds until the message disappears (0 = never).
     Text {
         id: MessageId,
         sent_at: u64,
         text: String,
+        timer: u32,
     },
     Attachment {
         id: MessageId,
         sent_at: u64,
         manifest: AttachmentManifest,
         caption: String,
+        timer: u32,
     },
+    /// Disappearing-message timer for this conversation changed.
+    SetTimer {
+        id: MessageId,
+        secs: u32,
+    },
+    /// Our card changed (e.g. a new onion address). Same keys only.
+    CardUpdate(ContactCard),
     /// "These messages arrived."
     Receipt {
         ids: Vec<MessageId>,
@@ -103,12 +117,18 @@ pub enum GroupBody {
         id: MessageId,
         sent_at: u64,
         text: String,
+        timer: u32,
     },
     Attachment {
         id: MessageId,
         sent_at: u64,
         manifest: AttachmentManifest,
         caption: String,
+        timer: u32,
+    },
+    SetTimer {
+        id: MessageId,
+        secs: u32,
     },
 }
 

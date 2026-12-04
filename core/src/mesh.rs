@@ -56,12 +56,22 @@ impl MeshMessage {
 pub struct RouterConfig {
     /// Disk/memory budget for other people's packets.
     pub max_store_bytes: usize,
+    /// Spam protection: how many new packets one neighbour may hand us in a
+    /// burst, and how fast that allowance refills (packets per second).
+    pub peer_burst: u32,
+    pub peer_refill_per_sec: u32,
+    /// Spam protection: one neighbour may fill at most this fraction
+    /// (1/n) of the store per connection.
+    pub peer_store_share: usize,
 }
 
 impl Default for RouterConfig {
     fn default() -> Self {
         Self {
             max_store_bytes: 256 * 1024 * 1024,
+            peer_burst: 600,
+            peer_refill_per_sec: 10,
+            peer_store_share: 4,
         }
     }
 }
@@ -70,6 +80,31 @@ impl Default for RouterConfig {
 struct PeerState {
     /// Packets this peer is known to have (it told us, or we sent them).
     known: HashSet<PacketId>,
+    /// Token bucket for new packets from this peer.
+    tokens: u32,
+    last_refill: u64,
+    /// Bytes of new packets this peer added to our store.
+    contributed: usize,
+}
+
+impl PeerState {
+    fn new(config: &RouterConfig, now: u64) -> Self {
+        Self {
+            known: HashSet::new(),
+            tokens: config.peer_burst,
+            last_refill: now,
+            contributed: 0,
+        }
+    }
+
+    fn refill(&mut self, config: &RouterConfig, now: u64) {
+        let elapsed = now.saturating_sub(self.last_refill);
+        if elapsed > 0 {
+            let add = elapsed.saturating_mul(config.peer_refill_per_sec as u64);
+            self.tokens = (self.tokens as u64 + add).min(config.peer_burst as u64) as u32;
+            self.last_refill = now;
+        }
+    }
 }
 
 /// What the router wants the caller to do after an event.
@@ -79,6 +114,8 @@ pub struct RouterOutput {
     pub send: Vec<(PeerId, MeshMessage)>,
     /// Packets seen for the first time: try to open them locally.
     pub new_packets: Vec<Packet>,
+    /// Packets dropped by spam protection.
+    pub throttled: usize,
 }
 
 pub struct Router {
@@ -148,15 +185,18 @@ impl Router {
     }
 
     /// A neighbour came into range.
-    pub fn connect(&mut self, peer: PeerId) -> RouterOutput {
-        self.peers.entry(peer).or_default();
+    pub fn connect(&mut self, peer: PeerId, now: u64) -> RouterOutput {
+        let config = self.config;
+        self.peers
+            .entry(peer)
+            .or_insert_with(|| PeerState::new(&config, now));
         let ids = self.forwardable_ids();
         RouterOutput {
             send: Self::have_messages(ids)
                 .into_iter()
                 .map(|m| (peer, m))
                 .collect(),
-            new_packets: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -191,15 +231,23 @@ impl Router {
     /// Handle a message received from a neighbour.
     pub fn handle(&mut self, peer: PeerId, message: MeshMessage, now: u64) -> RouterOutput {
         let mut out = RouterOutput::default();
-        self.peers.entry(peer).or_default();
+        let config = self.config;
+        let state = self
+            .peers
+            .entry(peer)
+            .or_insert_with(|| PeerState::new(&config, now));
+        state.refill(&config, now);
         match message {
             MeshMessage::Have(ids) => {
                 let ids: Vec<PacketId> = ids.into_iter().take(MAX_IDS_PER_MESSAGE).collect();
                 let state = self.peers.get_mut(&peer).expect("inserted above");
                 state.known.extend(ids.iter().copied());
+                // Never ask a neighbour for more than it may currently send.
+                let allowance = state.tokens as usize;
                 let wanted: Vec<PacketId> = ids
                     .into_iter()
                     .filter(|id| !self.seen.contains_key(id))
+                    .take(allowance)
                     .collect();
                 if !wanted.is_empty() {
                     out.send.push((peer, MeshMessage::Want(wanted)));
@@ -223,17 +271,24 @@ impl Router {
                 }
             }
             MeshMessage::Packet(packet) => {
+                let share = self.config.max_store_bytes / self.config.peer_store_share.max(1);
+                let state = self.peers.get_mut(&peer).expect("inserted above");
+                if self.seen.contains_key(&packet.id) {
+                    state.known.insert(packet.id);
+                    return out;
+                }
+                // Spam protection: rate limit and per-neighbour quota are
+                // checked before the (more expensive) validity checks.
+                if state.tokens == 0 || state.contributed + packet.body.len() > share {
+                    out.throttled += 1;
+                    return out;
+                }
+                state.tokens -= 1;
                 if !packet.is_acceptable(now) {
                     return out;
                 }
-                self.peers
-                    .get_mut(&peer)
-                    .expect("inserted above")
-                    .known
-                    .insert(packet.id);
-                if self.seen.contains_key(&packet.id) {
-                    return out;
-                }
+                state.known.insert(packet.id);
+                state.contributed += packet.body.len();
                 self.seen.insert(packet.id, packet.expires_at);
                 let id = packet.id;
                 out.new_packets.push(packet.clone());
@@ -338,8 +393,8 @@ mod tests {
         let links = [(0, 1), (1, 2), (2, 3)];
         let mut start = Vec::new();
         for &(a, b) in &links {
-            start.push((a, r[a].connect(b as PeerId)));
-            start.push((b, r[b].connect(a as PeerId)));
+            start.push((a, r[a].connect(b as PeerId, NOW)));
+            start.push((b, r[b].connect(a as PeerId, NOW)));
         }
         pump(&mut r, start, &links);
         let p = packet();
@@ -363,11 +418,11 @@ mod tests {
             .collect();
         let p = packet();
         r[0].originate(p.clone(), NOW);
-        let out = vec![(0, r[0].connect(1)), (1, r[1].connect(0))];
+        let out = vec![(0, r[0].connect(1, NOW)), (1, r[1].connect(0, NOW))];
         pump(&mut r, out, &[(0, 1)]);
         r[0].disconnect(1);
         r[1].disconnect(0);
-        let out = vec![(1, r[1].connect(2)), (2, r[2].connect(1))];
+        let out = vec![(1, r[1].connect(2, NOW)), (2, r[2].connect(1, NOW))];
         let got = pump(&mut r, out, &[(1, 2)]);
         assert_eq!(got[2].len(), 1);
         assert_eq!(got[2][0].id, p.id);
@@ -379,7 +434,7 @@ mod tests {
         let mut p = packet();
         p.hops_left = 0;
         r.originate(p.clone(), NOW);
-        let out = r.connect(9);
+        let out = r.connect(9, NOW);
         assert!(out.send.is_empty(), "exhausted packets are not offered");
         let mut bad = packet();
         bad.body[3] ^= 1;
@@ -388,10 +443,53 @@ mod tests {
     }
 
     #[test]
+    fn flooding_neighbour_is_throttled() {
+        let config = RouterConfig {
+            peer_burst: 5,
+            peer_refill_per_sec: 1,
+            ..Default::default()
+        };
+        let mut r = Router::new(config);
+        r.connect(7, NOW);
+        let packets: Vec<Packet> = (0..8).map(|_| packet()).collect();
+        let mut accepted = 0;
+        let mut throttled = 0;
+        for p in &packets {
+            let out = r.handle(7, MeshMessage::Packet(p.clone()), NOW);
+            accepted += out.new_packets.len();
+            throttled += out.throttled;
+        }
+        assert_eq!((accepted, throttled), (5, 3));
+        // Allowance refills over time.
+        let out = r.handle(7, MeshMessage::Packet(packets[7].clone()), NOW + 2);
+        assert_eq!(out.new_packets.len(), 1);
+        // A Have list never triggers more Wants than the allowance.
+        let ids: Vec<PacketId> = (0..10).map(|_| packet().id).collect();
+        let out = r.handle(7, MeshMessage::Have(ids), NOW + 2);
+        assert!(matches!(&out.send[0].1, MeshMessage::Want(w) if w.len() == 1));
+    }
+
+    #[test]
+    fn packets_without_proof_of_work_are_dropped() {
+        let mut r = Router::new(RouterConfig::default());
+        let mut p = packet();
+        p.pow = p.pow.wrapping_add(1);
+        while p.has_valid_pow() {
+            p.pow = p.pow.wrapping_add(1);
+        }
+        assert!(
+            r.handle(3, MeshMessage::Packet(p), NOW)
+                .new_packets
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn budget_and_expiry() {
         let one = packet().body.len();
         let mut r = Router::new(RouterConfig {
             max_store_bytes: one * 2,
+            ..Default::default()
         });
         for _ in 0..5 {
             r.originate(packet(), NOW);

@@ -101,6 +101,10 @@ pub enum MessageContent {
         thumbnail: Option<Vec<u8>>,
         complete: bool,
     },
+    /// "The disappearing-message timer was set to `secs` (0 = off)."
+    TimerChanged {
+        secs: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,11 +117,36 @@ pub struct StoredMessage {
     pub received_at: u64,
     pub content: MessageContent,
     pub status: MessageStatus,
+    /// When the message disappears (unix seconds), if a timer was set.
+    #[serde(default)]
+    pub expires_at: Option<u64>,
 }
 
-#[derive(Clone, Debug)]
+/// A message removed because its timer ran out (or deleted by the user).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovedMessage {
+    pub conversation: Conversation,
+    pub id: String,
+    /// Delete the stored file too, if the app kept one.
+    pub attachment_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConversationSummary {
+    pub conversation: Conversation,
+    pub title: String,
+    pub last: Option<StoredMessage>,
+    pub timer: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     ContactRequest {
+        token: Token,
+    },
+    /// A contact's card changed (new onion address).
+    ContactUpdated {
         token: Token,
     },
     Message(StoredMessage),
@@ -146,6 +175,7 @@ pub enum Event {
         message_id: String,
         mime: String,
         name: String,
+        #[serde(skip)]
         data: Vec<u8>,
     },
 }
@@ -255,6 +285,8 @@ pub struct Engine {
     by_identity_key: HashMap<[u8; 32], Token>,
     groups: BTreeMap<GroupId, Group>,
     messages: BTreeMap<String, Vec<StoredMessage>>,
+    /// Disappearing-message timer per conversation key, in seconds.
+    timers: BTreeMap<String, u32>,
     assemblies: HashMap<AttachmentId, AssemblyEntry>,
     orphan_chunks: Vec<EncryptedChunk>,
     pending: Vec<Pending>,
@@ -274,6 +306,7 @@ impl Engine {
             by_identity_key: HashMap::new(),
             groups: BTreeMap::new(),
             messages: BTreeMap::new(),
+            timers: BTreeMap::new(),
             assemblies: HashMap::new(),
             orphan_chunks: Vec::new(),
             pending: Vec::new(),
@@ -466,23 +499,27 @@ impl Engine {
     ) -> Result<(StoredMessage, Vec<Packet>)> {
         let text = validate_text(text)?;
         let id: MessageId = random_array()?;
+        let conversation = Conversation::Direct(token.clone());
+        let timer = self.timer(&conversation);
         let packet = self.direct_packet(
             token,
             DirectBody::Text {
                 id,
                 sent_at: now,
                 text: text.clone(),
+                timer,
             },
             now,
         )?;
         let msg = StoredMessage {
             id: hex(&id),
-            conversation: Conversation::Direct(token.clone()),
+            conversation,
             from: None,
             sent_at: now,
             received_at: now,
             content: MessageContent::Text(text),
             status: MessageStatus::Sent,
+            expires_at: expiry(now, timer),
         };
         self.push_message(msg.clone());
         Ok((msg, vec![packet]))
@@ -509,6 +546,7 @@ impl Engine {
         };
         let (manifest, chunks) = attachment::encrypt(data, mime, name, thumbnail)?;
         let id: MessageId = random_array()?;
+        let timer = self.timer(conversation);
         let msg = StoredMessage {
             id: hex(&id),
             conversation: conversation.clone(),
@@ -525,6 +563,7 @@ impl Engine {
                 complete: true,
             },
             status: MessageStatus::Sent,
+            expires_at: expiry(now, timer),
         };
         let mut packets = Vec::new();
         match conversation {
@@ -536,6 +575,7 @@ impl Engine {
                         sent_at: now,
                         manifest,
                         caption,
+                        timer,
                     },
                     now,
                 )?);
@@ -553,6 +593,7 @@ impl Engine {
                         sent_at: now,
                         manifest,
                         caption,
+                        timer,
                     },
                     now,
                 )?);
@@ -816,26 +857,218 @@ impl Engine {
         let text = validate_text(text)?;
         let gid = from_hex::<16>(group_id)?;
         let id: MessageId = random_array()?;
+        let conversation = Conversation::Group(group_id.to_owned());
+        let timer = self.timer(&conversation);
         let packets = self.group_packets(
             &gid,
             GroupBody::Text {
                 id,
                 sent_at: now,
                 text: text.clone(),
+                timer,
             },
             now,
         )?;
         let msg = StoredMessage {
             id: hex(&id),
-            conversation: Conversation::Group(group_id.to_owned()),
+            conversation,
             from: None,
             sent_at: now,
             received_at: now,
             content: MessageContent::Text(text),
             status: MessageStatus::Sent,
+            expires_at: expiry(now, timer),
         };
         self.push_message(msg.clone());
         Ok((msg, packets))
+    }
+
+    // ───────────────────────── disappearing messages ─────────────────────────
+
+    /// Current disappearing-message timer of a conversation (0 = off).
+    pub fn timer(&self, conversation: &Conversation) -> u32 {
+        self.timers.get(&conversation.key()).copied().unwrap_or(0)
+    }
+
+    /// Set the disappearing-message timer for a conversation. Either side can
+    /// change it; the other side(s) are told and follow the new setting.
+    pub fn set_timer(
+        &mut self,
+        conversation: &Conversation,
+        secs: u32,
+        now: u64,
+    ) -> Result<(StoredMessage, Vec<Packet>)> {
+        let secs = secs.min(MAX_TIMER_SECS);
+        let id: MessageId = random_array()?;
+        let packets = match conversation {
+            Conversation::Direct(token) => {
+                vec![self.direct_packet(token, DirectBody::SetTimer { id, secs }, now)?]
+            }
+            Conversation::Group(gid) => {
+                let gid = from_hex::<16>(gid)?;
+                self.group_packets(&gid, GroupBody::SetTimer { id, secs }, now)?
+            }
+        };
+        let msg = self.apply_timer(conversation.clone(), None, id, secs, now);
+        Ok((msg, packets))
+    }
+
+    fn apply_timer(
+        &mut self,
+        conversation: Conversation,
+        from: Option<Token>,
+        id: MessageId,
+        secs: u32,
+        now: u64,
+    ) -> StoredMessage {
+        let secs = secs.min(MAX_TIMER_SECS);
+        if secs == 0 {
+            self.timers.remove(&conversation.key());
+        } else {
+            self.timers.insert(conversation.key(), secs);
+        }
+        let status = if from.is_none() {
+            MessageStatus::Sent
+        } else {
+            MessageStatus::Received
+        };
+        let msg = StoredMessage {
+            id: hex(&id),
+            conversation,
+            from,
+            sent_at: now,
+            received_at: now,
+            content: MessageContent::TimerChanged { secs },
+            status,
+            expires_at: None,
+        };
+        self.push_message(msg.clone());
+        msg
+    }
+
+    /// Remove every message whose timer has run out. Call this regularly
+    /// (e.g. every few seconds) and delete the returned attachments' files.
+    pub fn purge_expired(&mut self, now: u64) -> Vec<RemovedMessage> {
+        let mut removed = Vec::new();
+        for list in self.messages.values_mut() {
+            list.retain(|m| {
+                let keep = m.expires_at.is_none_or(|t| t > now);
+                if !keep {
+                    removed.push(removed_of(m));
+                }
+                keep
+            });
+        }
+        self.messages.retain(|_, v| !v.is_empty());
+        self.forget_assemblies(&removed);
+        removed
+    }
+
+    /// Delete one message from this device.
+    pub fn delete_message(
+        &mut self,
+        conversation: &Conversation,
+        id: &str,
+    ) -> Option<RemovedMessage> {
+        let list = self.messages.get_mut(&conversation.key())?;
+        let pos = list.iter().position(|m| m.id == id)?;
+        let m = list.remove(pos);
+        let r = removed_of(&m);
+        self.forget_assemblies(std::slice::from_ref(&r));
+        Some(r)
+    }
+
+    /// Delete a whole conversation history from this device.
+    pub fn clear_conversation(&mut self, conversation: &Conversation) -> Vec<RemovedMessage> {
+        let removed: Vec<RemovedMessage> = self
+            .messages
+            .remove(&conversation.key())
+            .unwrap_or_default()
+            .iter()
+            .map(removed_of)
+            .collect();
+        self.forget_assemblies(&removed);
+        removed
+    }
+
+    fn forget_assemblies(&mut self, removed: &[RemovedMessage]) {
+        let ids: HashSet<&str> = removed.iter().map(|r| r.id.as_str()).collect();
+        self.assemblies
+            .retain(|_, a| !ids.contains(a.message_id.as_str()));
+    }
+
+    // ──────────────────────────── tor / summaries ────────────────────────────
+
+    /// Publish our onion address on our card and tell our contacts.
+    pub fn set_onion(&mut self, onion: Option<String>, now: u64) -> Result<Vec<Packet>> {
+        if self.identity.onion() == onion.as_deref() {
+            return Ok(Vec::new());
+        }
+        self.identity.set_onion(onion)?;
+        let card = self.identity.card().clone();
+        let targets: Vec<Token> = self
+            .contacts
+            .iter()
+            .filter(|(_, c)| matches!(c.status, ContactStatus::Accepted | ContactStatus::GroupOnly))
+            .map(|(t, _)| t.clone())
+            .collect();
+        let mut packets = Vec::new();
+        for t in targets {
+            if let Ok(p) = self.direct_packet(&t, DirectBody::CardUpdate(card.clone()), now) {
+                packets.push(p);
+            }
+        }
+        Ok(packets)
+    }
+
+    pub fn my_onion(&self) -> Option<&str> {
+        self.identity.onion()
+    }
+
+    /// Contacts we may connect to over Tor (accepted contacts and fellow
+    /// group members).
+    pub fn reachable_onions(&self) -> Vec<(Token, String)> {
+        self.contacts
+            .iter()
+            .filter(|(_, c)| matches!(c.status, ContactStatus::Accepted | ContactStatus::GroupOnly))
+            .filter_map(|(t, c)| c.card.onion.clone().map(|o| (t.clone(), o)))
+            .collect()
+    }
+
+    /// Conversations for the sidebar, most recent first.
+    pub fn conversations(&self) -> Vec<ConversationSummary> {
+        let mut out: Vec<ConversationSummary> = Vec::new();
+        for (t, c) in &self.contacts {
+            if c.status == ContactStatus::Blocked {
+                continue;
+            }
+            let conversation = Conversation::Direct(t.clone());
+            let last = self.messages(&conversation).last().cloned();
+            if c.status == ContactStatus::GroupOnly && last.is_none() {
+                continue;
+            }
+            out.push(ConversationSummary {
+                title: if c.nickname.is_empty() {
+                    t.to_string()
+                } else {
+                    c.nickname.clone()
+                },
+                timer: self.timer(&conversation),
+                last,
+                conversation,
+            });
+        }
+        for g in self.groups.values() {
+            let conversation = Conversation::Group(hex(&g.state.id));
+            out.push(ConversationSummary {
+                title: g.state.name.clone(),
+                timer: self.timer(&conversation),
+                last: self.messages(&conversation).last().cloned(),
+                conversation,
+            });
+        }
+        out.sort_by_key(|c| std::cmp::Reverse(c.last.as_ref().map(|m| m.received_at).unwrap_or(0)));
+        out
     }
 
     // ────────────────────────────── receiving ──────────────────────────────
@@ -963,6 +1196,14 @@ impl Engine {
                 return Decrypted::Drop;
             };
             contact.confirmed = true;
+            if let Some(card) = payload.intro
+                && card.same_keys(&contact.card)
+                && card != contact.card
+                && card.verify().is_ok()
+            {
+                contact.card = card;
+                out.events.push(Event::ContactUpdated { token });
+            }
             Decrypted::Payload(payload.body)
         } else {
             // A stranger (or a fellow group member) writing for the first time.
@@ -1024,7 +1265,12 @@ impl Engine {
         };
         let conversation = Conversation::Direct(token.clone());
         match body {
-            DirectBody::Text { id, sent_at, text } => {
+            DirectBody::Text {
+                id,
+                sent_at,
+                text,
+                timer,
+            } => {
                 if self.has_message(&conversation, &hex(&id))
                     || text.chars().count() > MAX_TEXT_CHARS
                 {
@@ -1038,6 +1284,7 @@ impl Engine {
                     received_at: now,
                     content: MessageContent::Text(text),
                     status: MessageStatus::Received,
+                    expires_at: expiry(now, timer),
                 };
                 self.push_message(msg.clone());
                 out.events.push(Event::Message(msg));
@@ -1048,6 +1295,7 @@ impl Engine {
                 sent_at,
                 manifest,
                 caption,
+                timer,
             } => {
                 if self.has_message(&conversation, &hex(&id)) {
                     return Handled::Done;
@@ -1059,10 +1307,27 @@ impl Engine {
                     sent_at,
                     manifest,
                     caption,
+                    timer,
                     now,
                     out,
                 );
                 self.send_receipt(&token, id, now, out);
+            }
+            DirectBody::SetTimer { id, secs } => {
+                if !self.has_message(&conversation, &hex(&id)) {
+                    let msg = self.apply_timer(conversation, Some(token), id, secs, now);
+                    out.events.push(Event::Message(msg));
+                }
+            }
+            DirectBody::CardUpdate(card) => {
+                if let Some(c) = self.contacts.get_mut(&token)
+                    && card.same_keys(&c.card)
+                    && card.verify().is_ok()
+                    && card != c.card
+                {
+                    c.card = card;
+                    out.events.push(Event::ContactUpdated { token });
+                }
             }
             DirectBody::Receipt { ids } => {
                 let ids: HashSet<String> = ids.iter().map(|i| hex(i)).collect();
@@ -1253,7 +1518,12 @@ impl Engine {
         }
         let conversation = Conversation::Group(hex(gid));
         match payload.body {
-            GroupBody::Text { id, sent_at, text } => {
+            GroupBody::Text {
+                id,
+                sent_at,
+                text,
+                timer,
+            } => {
                 if self.has_message(&conversation, &hex(&id))
                     || text.chars().count() > MAX_TEXT_CHARS
                 {
@@ -1267,6 +1537,7 @@ impl Engine {
                     received_at: now,
                     content: MessageContent::Text(text),
                     status: MessageStatus::Received,
+                    expires_at: expiry(now, timer),
                 };
                 self.push_message(msg.clone());
                 out.events.push(Event::Message(msg));
@@ -1276,6 +1547,7 @@ impl Engine {
                 sent_at,
                 manifest,
                 caption,
+                timer,
             } => {
                 if !self.has_message(&conversation, &hex(&id)) {
                     self.receive_attachment(
@@ -1285,9 +1557,16 @@ impl Engine {
                         sent_at,
                         manifest,
                         caption,
+                        timer,
                         now,
                         out,
                     );
+                }
+            }
+            GroupBody::SetTimer { id, secs } => {
+                if !self.has_message(&conversation, &hex(&id)) {
+                    let msg = self.apply_timer(conversation, Some(token), id, secs, now);
+                    out.events.push(Event::Message(msg));
                 }
             }
         }
@@ -1303,6 +1582,7 @@ impl Engine {
         sent_at: u64,
         manifest: AttachmentManifest,
         caption: String,
+        timer: u32,
         now: u64,
         out: &mut Outcome,
     ) {
@@ -1333,6 +1613,7 @@ impl Engine {
                 complete: false,
             },
             status: MessageStatus::Received,
+            expires_at: expiry(now, timer),
         };
         self.push_message(msg.clone());
         out.events.push(Event::Message(msg));
@@ -1441,6 +1722,7 @@ impl Engine {
                 })
                 .collect(),
             messages: self.messages.clone(),
+            timers: self.timers.clone(),
             assemblies: self
                 .assemblies
                 .values()
@@ -1501,6 +1783,7 @@ impl Engine {
             );
         }
         engine.messages = state.messages;
+        engine.timers = state.timers;
         for a in state.assemblies {
             engine.assemblies.insert(
                 a.assembler.manifest.id,
@@ -1531,6 +1814,21 @@ enum Decrypted {
     Drop,
 }
 
+fn expiry(now: u64, timer: u32) -> Option<u64> {
+    (timer > 0).then(|| now + timer.min(MAX_TIMER_SECS) as u64)
+}
+
+fn removed_of(m: &StoredMessage) -> RemovedMessage {
+    RemovedMessage {
+        conversation: m.conversation.clone(),
+        id: m.id.clone(),
+        attachment_id: match &m.content {
+            MessageContent::Attachment { attachment_id, .. } => Some(attachment_id.clone()),
+            _ => None,
+        },
+    }
+}
+
 fn validate_text(text: &str) -> Result<String> {
     let t = text.trim();
     if t.is_empty() || t.chars().count() > MAX_TEXT_CHARS {
@@ -1546,6 +1844,8 @@ struct EngineState {
     contacts: Vec<ContactStore>,
     groups: Vec<GroupStore>,
     messages: BTreeMap<String, Vec<StoredMessage>>,
+    #[serde(default)]
+    timers: BTreeMap<String, u32>,
     assemblies: Vec<AssemblyStore>,
     orphan_chunks: Vec<EncryptedChunk>,
     pending: Vec<Pending>,

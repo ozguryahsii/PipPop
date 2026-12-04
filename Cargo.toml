@@ -4,8 +4,14 @@ members = ["core"]
 
 [workspace.package]
 edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/ozguryahsii/PipPop"
 rust-version = "1.96"
 
 [profile.release]
 lto = true
 codegen-units = 1
+
+# Keep cryptography fast in debug builds (tests do real proof-of-work).
+[profile.dev.package."*"]
+opt-level = 2

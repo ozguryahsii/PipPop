@@ -124,9 +124,9 @@ impl World {
         self.links = now_links;
         let mut queue = VecDeque::new();
         for (i, j) in new {
-            let oi = self.nodes[i].router.connect(j as PeerId);
+            let oi = self.nodes[i].router.connect(j as PeerId, self.now);
             queue.extend(oi.send.into_iter().map(|(to, m)| (i, to as usize, m)));
-            let oj = self.nodes[j].router.connect(i as PeerId);
+            let oj = self.nodes[j].router.connect(i as PeerId, self.now);
             queue.extend(oj.send.into_iter().map(|(to, m)| (j, to as usize, m)));
         }
         self.pump(queue);

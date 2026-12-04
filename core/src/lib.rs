@@ -26,8 +26,8 @@ pub mod util;
 pub mod vault;
 
 pub use engine::{
-    ContactStatus, Conversation, Engine, Event, MessageContent, MessageStatus, Outcome,
-    StoredMessage,
+    ContactStatus, Conversation, ConversationSummary, Engine, Event, MessageContent, MessageStatus,
+    Outcome, RemovedMessage, StoredMessage,
 };
 pub use envelope::Packet;
 pub use error::{Error, Result};

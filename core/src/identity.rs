@@ -5,8 +5,12 @@
 //! * an **Ed25519 signing key** – proves that a contact card is genuine,
 //! * a **Curve25519 identity key** + **fallback pre-key** – used by Olm's
 //!   triple Diffie-Hellman handshake to start Double Ratchet sessions,
-//! * an **X25519 inbox key** – used to seal mesh envelopes (HPKE), so relays
-//!   cannot see who a packet is from or who it is for.
+//! * an **X-Wing inbox key** (ML-KEM-768 + X25519, post-quantum hybrid) –
+//!   used to seal mesh envelopes (HPKE), so relays cannot see who a packet is
+//!   from or who it is for, and recorded traffic stays sealed even against a
+//!   future quantum computer,
+//! * optionally a **Tor onion address**, so contacts can reach us over the
+//!   internet without either side revealing its IP address.
 //!
 //! The *token* (e.g. `PIP-7KQ2-M9XA-...`) is a fingerprint of those keys. It
 //! is not looked up anywhere – there is no server – it is what people read to
@@ -16,7 +20,7 @@
 //! It contains the public keys and a signature, nothing else: no name, no
 //! phone number, no device id.
 
-use hpke::kem::X25519HkdfSha256;
+use hpke::kem::XWing;
 use hpke::{Deserializable, Kem, Serializable};
 use serde::{Deserialize, Serialize};
 use vodozemac::olm::{Account, AccountPickle};
@@ -26,14 +30,14 @@ use zeroize::Zeroizing;
 use crate::error::{Error, Result};
 use crate::util::{b64_decode, b64_encode, crockford_base32, sha256};
 
-pub type InboxKem = X25519HkdfSha256;
+pub type InboxKem = XWing;
 pub type InboxSecretKey = <InboxKem as Kem>::PrivateKey;
 pub type InboxPublicKey = <InboxKem as Kem>::PublicKey;
 
-const CARD_PREFIX: &str = "pippop1.";
-const CARD_VERSION: u8 = 1;
-const CARD_SIGNING_CONTEXT: &[u8] = b"PipPop/contact-card/v1";
-const TOKEN_CONTEXT: &[u8] = b"PipPop/token/v1";
+const CARD_PREFIX: &str = "pippop2.";
+const CARD_VERSION: u8 = 2;
+const CARD_SIGNING_CONTEXT: &[u8] = b"PipPop/contact-card/v2";
+const TOKEN_CONTEXT: &[u8] = b"PipPop/token/v2";
 /// 15 bytes = 120 bits = 24 Crockford base32 characters.
 const TOKEN_BYTES: usize = 15;
 
@@ -42,7 +46,7 @@ const TOKEN_BYTES: usize = 15;
 pub struct Token(String);
 
 impl Token {
-    fn derive(signing_key: &[u8; 32], identity_key: &[u8; 32], inbox_key: &[u8; 32]) -> Self {
+    fn derive(signing_key: &[u8; 32], identity_key: &[u8; 32], inbox_key: &[u8]) -> Self {
         let digest = sha256(&[TOKEN_CONTEXT, signing_key, identity_key, inbox_key]);
         let encoded = crockford_base32(&digest[..TOKEN_BYTES]);
         let groups: Vec<&str> = encoded
@@ -71,19 +75,41 @@ pub struct ContactCard {
     pub signing_key: [u8; 32],
     pub identity_key: [u8; 32],
     pub prekey: [u8; 32],
-    pub inbox_key: [u8; 32],
+    /// X-Wing public key (1216 bytes).
+    pub inbox_key: Vec<u8>,
+    /// `<56 chars>.onion`, once Tor has been set up. Not part of the token, so
+    /// adding it later does not change who you are.
+    pub onion: Option<String>,
     pub signature: Vec<u8>,
+}
+
+/// Loose syntactic check of a v3 onion address (the transport parses it
+/// properly before connecting).
+pub fn is_valid_onion(addr: &str) -> bool {
+    addr.len() == 62
+        && addr.ends_with(".onion")
+        && addr[..56]
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
 }
 
 impl ContactCard {
     fn signed_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(CARD_SIGNING_CONTEXT.len() + 1 + 32 * 4);
+        let mut out = Vec::with_capacity(CARD_SIGNING_CONTEXT.len() + 1400);
         out.extend_from_slice(CARD_SIGNING_CONTEXT);
         out.push(self.version);
         out.extend_from_slice(&self.signing_key);
         out.extend_from_slice(&self.identity_key);
         out.extend_from_slice(&self.prekey);
+        out.extend_from_slice(&(self.inbox_key.len() as u32).to_le_bytes());
         out.extend_from_slice(&self.inbox_key);
+        match &self.onion {
+            Some(o) => {
+                out.push(1);
+                out.extend_from_slice(o.as_bytes());
+            }
+            None => out.push(0),
+        }
         out
     }
 
@@ -100,6 +126,9 @@ impl ContactCard {
             .verify(&self.signed_bytes(), &signature)
             .map_err(|_| Error::BadSignature)?;
         self.inbox_public_key()?;
+        if self.onion.as_deref().is_some_and(|o| !is_valid_onion(o)) {
+            return Err(Error::InvalidCard);
+        }
         Ok(())
     }
 
@@ -119,7 +148,15 @@ impl ContactCard {
         InboxPublicKey::from_bytes(&self.inbox_key).map_err(|_| Error::InvalidCard)
     }
 
-    /// Text form for QR codes and copy-paste: `pippop1.<base64url>`.
+    /// Same person (same keys), possibly with a different onion address.
+    pub fn same_keys(&self, other: &ContactCard) -> bool {
+        self.signing_key == other.signing_key
+            && self.identity_key == other.identity_key
+            && self.prekey == other.prekey
+            && self.inbox_key == other.inbox_key
+    }
+
+    /// Text form for QR codes and copy-paste: `pippop2.<base64url>`.
     pub fn encode(&self) -> String {
         let bytes = postcard::to_stdvec(self).expect("card serialises");
         format!("{CARD_PREFIX}{}", b64_encode(&bytes))
@@ -128,6 +165,9 @@ impl ContactCard {
     /// Parse and verify a card that somebody shared.
     pub fn decode(text: &str) -> Result<Self> {
         let cleaned: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        if cleaned.len() > 4096 {
+            return Err(Error::InvalidCard);
+        }
         let body = cleaned
             .strip_prefix(CARD_PREFIX)
             .ok_or(Error::InvalidCard)?;
@@ -143,6 +183,7 @@ pub struct Identity {
     pub(crate) account: Account,
     inbox_secret: InboxSecretKey,
     inbox_public: InboxPublicKey,
+    onion: Option<String>,
     card: ContactCard,
 }
 
@@ -151,6 +192,8 @@ pub struct Identity {
 pub struct IdentityState {
     account: AccountPickle,
     inbox_secret: Zeroizing<Vec<u8>>,
+    #[serde(default)]
+    onion: Option<String>,
 }
 
 impl Identity {
@@ -161,13 +204,14 @@ impl Identity {
         // key servers, and `fallback_key()` only returns unpublished keys.
         account.generate_fallback_key();
         let (inbox_secret, inbox_public) = InboxKem::gen_keypair();
-        Self::assemble(account, inbox_secret, inbox_public)
+        Self::assemble(account, inbox_secret, inbox_public, None)
     }
 
     fn assemble(
         account: Account,
         inbox_secret: InboxSecretKey,
         inbox_public: InboxPublicKey,
+        onion: Option<String>,
     ) -> Self {
         // The fallback pre-key is never rotated: it is printed on the card that
         // people share offline, and a rotated key would break old cards. Olm's
@@ -183,7 +227,8 @@ impl Identity {
             signing_key: *account.ed25519_key().as_bytes(),
             identity_key: account.curve25519_key().to_bytes(),
             prekey: prekey.to_bytes(),
-            inbox_key: inbox_public.to_bytes().into(),
+            inbox_key: inbox_public.to_bytes().to_vec(),
+            onion: onion.clone(),
             signature: Vec::new(),
         };
         card.signature = account.sign(card.signed_bytes()).to_bytes().to_vec();
@@ -191,8 +236,29 @@ impl Identity {
             account,
             inbox_secret,
             inbox_public,
+            onion,
             card,
         }
+    }
+
+    /// Publish (or change) our Tor onion address on our card.
+    pub fn set_onion(&mut self, onion: Option<String>) -> Result<()> {
+        if onion.as_deref().is_some_and(|o| !is_valid_onion(o)) {
+            return Err(Error::InvalidCard);
+        }
+        let account = std::mem::replace(&mut self.account, Account::new());
+        let rebuilt = Self::assemble(
+            account,
+            self.inbox_secret.clone(),
+            self.inbox_public.clone(),
+            onion,
+        );
+        *self = rebuilt;
+        Ok(())
+    }
+
+    pub fn onion(&self) -> Option<&str> {
+        self.onion.as_deref()
     }
 
     pub fn card(&self) -> &ContactCard {
@@ -215,6 +281,7 @@ impl Identity {
         IdentityState {
             account: self.account.pickle(),
             inbox_secret: Zeroizing::new(self.inbox_secret.to_bytes().to_vec()),
+            onion: self.onion.clone(),
         }
     }
 
@@ -223,7 +290,12 @@ impl Identity {
         let inbox_secret =
             InboxSecretKey::from_bytes(&state.inbox_secret).map_err(|_| Error::Vault)?;
         let inbox_public = InboxKem::sk_to_pk(&inbox_secret);
-        Ok(Self::assemble(account, inbox_secret, inbox_public))
+        Ok(Self::assemble(
+            account,
+            inbox_secret,
+            inbox_public,
+            state.onion,
+        ))
     }
 }
 
@@ -235,8 +307,12 @@ mod tests {
     fn card_roundtrip_and_token() {
         let id = Identity::generate();
         let text = id.card().encode();
-        assert!(text.starts_with("pippop1."));
-        assert!(text.len() < 400, "card must fit comfortably in a QR code");
+        assert!(text.starts_with("pippop2."));
+        assert!(
+            text.len() < 2100,
+            "card must fit in a QR code: {}",
+            text.len()
+        );
         let parsed = ContactCard::decode(&text).unwrap();
         assert_eq!(&parsed, id.card());
         let token = parsed.token();
@@ -248,10 +324,25 @@ mod tests {
     fn tampered_card_is_rejected() {
         let id = Identity::generate();
         let mut card = id.card().clone();
-        card.inbox_key = Identity::generate().card().inbox_key;
+        card.inbox_key = Identity::generate().card().inbox_key.clone();
         assert!(matches!(card.verify(), Err(Error::BadSignature)));
-        assert!(ContactCard::decode("pippop1.AAAA").is_err());
+        assert!(ContactCard::decode("pippop2.AAAA").is_err());
         assert!(ContactCard::decode("hello").is_err());
+    }
+
+    #[test]
+    fn onion_address_is_signed_and_keeps_token() {
+        let mut id = Identity::generate();
+        let token = id.token();
+        let onion = format!("{}.onion", "a".repeat(56));
+        id.set_onion(Some(onion.clone())).unwrap();
+        assert_eq!(id.token(), token);
+        let card = ContactCard::decode(&id.card().encode()).unwrap();
+        assert_eq!(card.onion.as_deref(), Some(onion.as_str()));
+        let mut forged = card.clone();
+        forged.onion = Some(format!("{}.onion", "b".repeat(56)));
+        assert!(forged.verify().is_err());
+        assert!(id.set_onion(Some("evil.example.com".into())).is_err());
     }
 
     #[test]

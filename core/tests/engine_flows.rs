@@ -395,3 +395,120 @@ fn input_validation() {
     assert!(a.send_text(&bt, &"x".repeat(8001), T0).is_err());
     assert!(a.send_text(&bt, &"ğ".repeat(8000), T0).is_ok());
 }
+
+#[test]
+fn disappearing_messages_direct_and_group() {
+    let mut a = Engine::new();
+    let mut b = Engine::new();
+    let bt = a.add_contact(&b.my_card(), "", T0).unwrap();
+    let at = b.add_contact(&a.my_card(), "", T0).unwrap();
+    let ab = Conversation::Direct(bt.clone());
+    let ba = Conversation::Direct(at.clone());
+
+    // Bob sets a 60 s timer; Alice's side follows.
+    let (note, p) = b.set_timer(&ba, 60, T0).unwrap();
+    assert_eq!(note.content, MessageContent::TimerChanged { secs: 60 });
+    let (events, _) = deliver(&mut a, &p, T0);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::Message(StoredMessage {
+            content: MessageContent::TimerChanged { secs: 60 },
+            ..
+        })
+    )));
+    assert_eq!(a.timer(&ab), 60);
+
+    let (sent, p) = a.send_text(&bt, "kendini imha edecek", T0 + 10).unwrap();
+    assert_eq!(sent.expires_at, Some(T0 + 70));
+    deliver(&mut b, &p, T0 + 20);
+    assert_eq!(b.messages(&ba).last().unwrap().expires_at, Some(T0 + 80));
+
+    assert!(a.purge_expired(T0 + 69).is_empty());
+    let gone = a.purge_expired(T0 + 70);
+    assert_eq!(gone.len(), 1);
+    assert_eq!(gone[0].id, sent.id);
+    assert_eq!(b.purge_expired(T0 + 80).len(), 1);
+    // Timer notes themselves stay; texts are gone.
+    assert!(
+        b.messages(&ba)
+            .iter()
+            .all(|m| matches!(m.content, MessageContent::TimerChanged { .. }))
+    );
+
+    // Turning it off.
+    let (_, p) = a.set_timer(&ab, 0, T0 + 100).unwrap();
+    deliver(&mut b, &p, T0 + 100);
+    assert_eq!(b.timer(&ba), 0);
+    let (m, _) = b.send_text(&at, "kalıcı", T0 + 101).unwrap();
+    assert_eq!(m.expires_at, None);
+
+    // Groups: any member may set the timer.
+    let (info, inv) = a.create_group("g", &[bt], T0).unwrap();
+    deliver(&mut b, &inv, T0);
+    let g = Conversation::Group(info.id.clone());
+    let (_, p) = b.set_timer(&g, 3600, T0 + 200).unwrap();
+    deliver(&mut a, &p, T0 + 200);
+    assert_eq!(a.timer(&g), 3600);
+    let (m, p) = a.send_group_text(&info.id, "1 saat", T0 + 300).unwrap();
+    assert_eq!(m.expires_at, Some(T0 + 3900));
+    deliver(&mut b, &p, T0 + 300);
+    let removed = b.purge_expired(T0 + 3900);
+    assert!(removed.iter().any(|r| r.conversation == g));
+
+    // State keeps timers.
+    let restored = Engine::import_state(&a.export_state()).unwrap();
+    assert_eq!(restored.timer(&g), 3600);
+}
+
+#[test]
+fn onion_address_update_reaches_contacts() {
+    let mut a = Engine::new();
+    let mut b = Engine::new();
+    let bt = a.add_contact(&b.my_card(), "", T0).unwrap();
+    let at = b.add_contact(&a.my_card(), "", T0).unwrap();
+    let (_, p) = a.send_text(&bt, "hi", T0).unwrap();
+    deliver(&mut b, &p, T0);
+    let onion = format!("{}.onion", "q".repeat(56));
+    let p = a.set_onion(Some(onion.clone()), T0).unwrap();
+    assert_eq!(p.len(), 1);
+    let (events, _) = deliver(&mut b, &p, T0);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::ContactUpdated { token } if *token == at))
+    );
+    assert_eq!(b.reachable_onions(), vec![(at, onion.clone())]);
+    assert!(a.my_card().len() > 1500);
+    assert!(
+        a.set_onion(Some(onion), T0).unwrap().is_empty(),
+        "no-op when unchanged"
+    );
+}
+
+#[test]
+fn largest_group_fits_in_one_envelope() {
+    let mut admin = Engine::new();
+    let mut members: Vec<Engine> = (0..31).map(|_| Engine::new()).collect();
+    let tokens: Vec<Token> = members
+        .iter()
+        .map(|m| admin.add_contact(&m.my_card(), "", T0).unwrap())
+        .collect();
+    let (info, inv) = admin.create_group("büyük", &tokens, T0).unwrap();
+    assert_eq!(info.members.len(), 32);
+    let (_, p) = admin.send_group_text(&info.id, "herkese", T0).unwrap();
+    let last = members.last_mut().unwrap();
+    deliver(last, &inv, T0);
+    assert_eq!(texts(&deliver(last, &p, T0).0), ["herkese"]);
+}
+
+#[test]
+fn events_serialise_for_the_ui() {
+    let mut a = Engine::new();
+    let b = Engine::new();
+    let bt = a.add_contact(&b.my_card(), "", T0).unwrap();
+    let (m, _) = a.send_text(&bt, "x", T0).unwrap();
+    let json = serde_json::to_string(&Event::Message(m)).unwrap();
+    assert!(json.contains("\"type\":\"message\""));
+    let summaries = a.conversations();
+    assert_eq!(summaries.len(), 1);
+}
