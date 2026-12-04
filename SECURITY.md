@@ -50,6 +50,9 @@ Denetimde öncelik sırası: `core/src/envelope.rs`, `core/src/engine.rs`
 - **Kilidi açık, ele geçirilmiş cihaz** (kötü amaçlı yazılım, ekran kaydı).
 - **Karşı tarafın ekran görüntüsü / kopyası.** Kaybolan mesajlar bunu
   engellemez.
+- **Köprü satırları** cihazda `config.json` içinde şifresiz durur (Tor'un
+  kendi önbelleği de köprü bilgisini şifresiz tutar). Cihaza erişen biri
+  köprü kullandığınızı görebilir.
 - **Yerel ağda varlık:** Aynı Wi-Fi'deki biri, PipPop çalışan bir cihaz
   olduğunu yayın paketlerinden görebilir (kim olduğunu değil).
 - **Çok güçlü küresel gözlemci:** Tor'un genel sınırları geçerlidir
@@ -80,4 +83,5 @@ Denetimde öncelik sırası: `core/src/envelope.rs`, `core/src/engine.rs`
 | 6 | Arayüzde dışarıdan gelen metin | Kontrol edildi: yalnızca `textContent`; sıkı CSP; `innerHTML` sadece yerel üretilen QR SVG için |
 | 7 | Dosya yolu enjeksiyonu (ek kimliği) | Kontrol edildi: kimlikler 32 hex karakterle doğrulanıyor |
 | 8 | Yerel ağda sahte beacon ile rastgele adrese bağlantı denetilebilir | Kabul edildi (düşük): yalnızca 24 baytlık el sıkışma gönderilir |
-| 9 | Kod imzası yok (kurulum dosyaları) | Açık: Apple Developer ID ve Windows kod imzalama sertifikası gerekli |
+| 9 | Ayar değişince Tor yeniden başlatılamıyordu (eski örnek kilidi bırakmıyordu); iptal edilen bağlanma "hazır" görünüyordu | Düzeltildi: oturum boyunca tek Tor örneği, ayarlar yerinde uygulanıyor, durum Arti'nin gerçek ilerlemesinden okunuyor |
+| 10 | Kod imzası yok (kurulum dosyaları) | Açık: Apple Developer ID ve Windows kod imzalama sertifikası gerekli |

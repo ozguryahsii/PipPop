@@ -33,6 +33,10 @@ pub const REMOVED_CHANNEL: &str = "pippop://removed";
 pub struct Config {
     pub lan: bool,
     pub tor: bool,
+    /// Tor bridge lines (WebTunnel or obfs4) for networks that block Tor.
+    /// Empty = connect to Tor directly.
+    #[serde(default)]
+    pub bridges: Vec<String>,
 }
 
 impl Default for Config {
@@ -40,6 +44,7 @@ impl Default for Config {
         Self {
             lan: true,
             tor: true,
+            bridges: Vec::new(),
         }
     }
 }
@@ -55,10 +60,12 @@ pub enum PeerKind {
 pub struct NetStatus {
     pub lan_peers: usize,
     pub tor_peers: usize,
-    /// off | starting | bootstrapping | ready | error
+    /// off | starting | bootstrapping | blocked | ready | error
     pub tor: String,
     pub tor_detail: String,
     pub onion: Option<String>,
+    /// Increases with every change, so the UI can drop stale snapshots.
+    pub seq: u64,
 }
 
 pub struct Node {
@@ -85,6 +92,11 @@ pub struct Shared {
     pub tasks: std::sync::Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
     /// Bumped to close every open connection (lock, settings change).
     pub shutdown: tokio::sync::watch::Sender<u64>,
+    /// The session's Tor client and onion service, once started.
+    pub tor: Mutex<Option<Arc<crate::net::tor::TorInstance>>>,
+    /// Our link nonce while Tor links are allowed; `None` turns incoming
+    /// onion connections away (Tor switched off or app locked).
+    pub tor_accepting: std::sync::Mutex<Option<crate::net::Nonce>>,
 }
 
 pub type Sends = Vec<(PeerId, MeshMessage)>;
@@ -108,6 +120,8 @@ impl Shared {
             config: std::sync::Mutex::new(config),
             tasks: Default::default(),
             shutdown: tokio::sync::watch::channel(0).0,
+            tor: Mutex::new(None),
+            tor_accepting: std::sync::Mutex::new(None),
         })
     }
 
@@ -202,6 +216,7 @@ impl Shared {
 
     /// Stop discovery, Tor and every open connection.
     pub fn stop_network(&self) {
+        *self.tor_accepting.lock().unwrap() = None;
         for t in self.tasks.lock().unwrap().drain(..) {
             t.abort();
         }
@@ -220,6 +235,7 @@ impl Shared {
         let mut st = self.status.lock().unwrap();
         *st = NetStatus {
             tor: "off".into(),
+            seq: st.seq + 1,
             ..Default::default()
         };
     }
@@ -297,14 +313,13 @@ impl Shared {
     }
 
     pub fn emit_status(&self) {
-        let status = {
-            let peers = self.peers.lock().unwrap();
-            let mut st = self.status.lock().unwrap();
-            st.lan_peers = peers.values().filter(|p| p.kind == PeerKind::Lan).count();
-            st.tor_peers = peers.values().filter(|p| p.kind == PeerKind::Tor).count();
-            st.clone()
-        };
-        let _ = self.app.emit(STATUS_CHANNEL, status);
+        let peers = self.peers.lock().unwrap();
+        let mut st = self.status.lock().unwrap();
+        st.lan_peers = peers.values().filter(|p| p.kind == PeerKind::Lan).count();
+        st.tor_peers = peers.values().filter(|p| p.kind == PeerKind::Tor).count();
+        st.seq += 1;
+        // Emit while still holding the lock so updates leave in order.
+        let _ = self.app.emit(STATUS_CHANNEL, st.clone());
     }
 
     pub fn dispatch(&self, sends: Sends) {

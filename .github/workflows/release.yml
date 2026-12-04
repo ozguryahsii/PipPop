@@ -46,9 +46,37 @@ jobs:
           node-version: 22
       - name: Install Tauri CLI
         run: npm install -g @tauri-apps/cli@^2
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      # lyrebird: the Tor Project's pluggable-transport helper (WebTunnel,
+      # obfs4), shipped next to the app for Tor bridges. Pinned to a commit.
+      - name: Build lyrebird (Tor bridge helper)
+        shell: bash
+        env:
+          LYREBIRD: gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird
+          LYREBIRD_VERSION: v0.0.0-20261201155143-0332f937b740
+          CGO_ENABLED: "0"
+        run: |
+          out="$PWD/desktop/binaries"
+          mkdir -p "$out" lb && cd lb
+          go mod init lyrebird-build
+          go get "$LYREBIRD@$LYREBIRD_VERSION"
+          build() { GOOS=$1 GOARCH=$2 go build -trimpath -ldflags="-s -w $3" -o "$4" "$LYREBIRD/cmd/lyrebird"; }
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            # windowsgui: no console window pops up when Tor starts it.
+            build windows amd64 "-H=windowsgui" "$out/lyrebird-x86_64-pc-windows-msvc.exe"
+          else
+            build darwin arm64 "" lyrebird-arm64
+            build darwin amd64 "" lyrebird-amd64
+            lipo -create -output "$out/lyrebird-universal-apple-darwin" lyrebird-arm64 lyrebird-amd64
+            codesign --force -s - "$out/lyrebird-universal-apple-darwin"
+          fi
+          ls -la "$out"
       - name: Build installer
         working-directory: desktop
-        run: tauri build ${{ matrix.args }}
+        run: tauri build ${{ matrix.args }} --config tauri.release.conf.json
       - name: Check for non-system libraries (macOS)
         if: runner.os == 'macOS'
         run: |

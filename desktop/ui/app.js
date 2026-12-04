@@ -130,16 +130,25 @@ async function showMain() {
   await refreshSidebar();
 }
 
+let netSeq = -1;
 function renderNet(net) {
+  // Live updates and status replies can arrive out of order; keep the newest.
+  if (net.seq < netSeq) return;
+  netSeq = net.seq;
   const lan = $("net-lan");
   lan.textContent = `Yerel ağ: ${net.lan_peers}`;
   lan.classList.toggle("on", net.lan_peers > 0);
   const tor = $("net-tor");
-  const torText = { off: "kapalı", starting: "başlıyor…", bootstrapping: "bağlanıyor…", ready: `hazır · ${net.tor_peers} kişi`, error: "hata" };
+  const torText = { off: "kapalı", starting: "başlıyor…", bootstrapping: "bağlanıyor…", blocked: "engelli ⚠", ready: `hazır · ${net.tor_peers} kişi`, error: "hata" };
   tor.textContent = `Tor: ${torText[net.tor] || net.tor}`;
   tor.title = net.tor_detail || "";
   tor.classList.toggle("on", net.tor === "ready");
+  // When Tor looks blocked, a click on the pill opens the bridge settings.
+  tor.classList.toggle("warn", net.tor === "blocked" || net.tor === "error");
 }
+$("net-tor").addEventListener("click", () => {
+  if ($("net-tor").classList.contains("warn")) $("settings-btn").click();
+});
 
 async function refreshSidebar() {
   [state.contacts, state.groups, state.convs] = await Promise.all([
@@ -524,9 +533,23 @@ $("settings-btn").addEventListener("click", async () => {
   const [lan, lanRow] = mk("Yerel ağ (Wi-Fi/kablo)", st.config.lan, "Aynı ağdaki PipPop'larla doğrudan ve mesh üzerinden konuş.");
   const [tor, torRow] = mk("Tor", st.config.tor, "Farklı yerlerdeki kişilerine IP adresin gizli kalarak ulaş.");
   const [rec, recRow] = mk("Okundu/iletildi bilgisi", receipts, "Mesaj eline ulaşınca göndericiye ✓✓ gönder.");
-  showModal("Ayarlar", lanRow, torRow, recRow,
+  const bridges = el("textarea", { cls: "mono" });
+  bridges.rows = 3;
+  bridges.placeholder = "webtunnel [2001:db8::1]:443 ABCD… url=https://… ver=0.0.1";
+  bridges.value = (st.config.bridges || []).join("\n");
+  const bridgeErr = el("p", { cls: "error" });
+  const bridgeBox = el("div", { cls: "bridges" },
+    el("strong", { text: "Tor köprüleri (Tor engelliyse)" }),
+    el("p", { cls: "hint", text: "Tor'a doğrudan bağlanamıyorsan WebTunnel köprüsü ekle: trafiğin sıradan bir HTTPS web sitesi ziyareti gibi görünür. Köprü almak için: bridges.torproject.org adresinde \"webtunnel\" seç ya da Telegram'da @GetBridgesBot. Her satıra bir köprü. Boş bırakırsan Tor'a doğrudan bağlanılır." }),
+    bridges, bridgeErr);
+  showModal("Ayarlar", lanRow, torRow, bridgeBox, recRow,
     el("button", { cls: "primary", text: "Kaydet", onclick: async () => {
-      await call("set_config", { lan: lan.checked, tor: tor.checked, receipts: rec.checked });
+      try {
+        await invoke("set_config", { lan: lan.checked, tor: tor.checked, receipts: rec.checked, bridges: bridges.value });
+      } catch (e) {
+        bridgeErr.textContent = String(e);
+        return;
+      }
       closeModal();
       toast("Ayarlar kaydedildi.");
     } }),

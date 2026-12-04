@@ -9,7 +9,8 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use arti_client::config::TorClientConfigBuilder;
+use arti_client::config::pt::TransportConfigBuilder;
+use arti_client::config::{BridgeConfigBuilder, CfgPath, TorClientConfigBuilder};
 use arti_client::{TorClient, TorClientConfig};
 use futures::StreamExt;
 use pippop_core::util::unix_now;
@@ -25,6 +26,46 @@ use crate::state::{PeerKind, Shared};
 /// Virtual port on our onion service.
 pub const ONION_PORT: u16 = 7474;
 const DIAL_INTERVAL: Duration = Duration::from_secs(45);
+/// Connecting normally takes well under a minute.
+const SLOW_BOOTSTRAP: Duration = Duration::from_secs(120);
+
+/// Transports the bundled `lyrebird` helper speaks.
+const PT_PROTOCOLS: [&str; 2] = ["webtunnel", "obfs4"];
+
+/// Checks and normalises bridge lines pasted by the user (one per line, with
+/// or without the leading `Bridge` word, as Tor's website and bot give them).
+pub fn parse_bridges(text: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        let line = line.strip_prefix("Bridge ").unwrap_or(line).trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let transport = line.split_whitespace().next().unwrap_or_default();
+        if !PT_PROTOCOLS.contains(&transport) {
+            return Err(format!(
+                "Desteklenmeyen köprü türü: \"{transport}\". WebTunnel veya obfs4 köprüsü kullan."
+            ));
+        }
+        line.parse::<BridgeConfigBuilder>()
+            .map_err(|e| format!("Köprü satırı okunamadı: {e}"))?;
+        out.push(line.to_owned());
+    }
+    Ok(out)
+}
+
+/// The pluggable-transport helper shipped next to the app's executable.
+fn lyrebird_path() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let name = if cfg!(windows) {
+        "lyrebird.exe"
+    } else {
+        "lyrebird"
+    };
+    let path = exe.parent()?.join(name);
+    path.is_file().then_some(path)
+}
 
 fn config(shared: &Shared) -> Result<TorClientConfig, String> {
     let dir = shared.data_dir.join("tor");
@@ -33,44 +74,127 @@ fn config(shared: &Shared) -> Result<TorClientConfig, String> {
     // default permission checks reject some perfectly normal setups.
     b.storage().permissions().dangerously_trust_everyone();
     b.address_filter().allow_onion_addrs(true);
+
+    let bridges = shared.config.lock().unwrap().bridges.clone();
+    if !bridges.is_empty() {
+        let helper = lyrebird_path()
+            .ok_or_else(|| "Köprü yardımcı programı (lyrebird) bulunamadı".to_string())?;
+        for line in &bridges {
+            let bridge: BridgeConfigBuilder = line.parse().map_err(|e| format!("{e}"))?;
+            b.bridges().bridges().push(bridge);
+        }
+        let mut transport = TransportConfigBuilder::default();
+        transport
+            .protocols(
+                PT_PROTOCOLS
+                    .iter()
+                    .map(|p| p.parse().expect("valid transport name"))
+                    .collect(),
+            )
+            .path(CfgPath::new_literal(helper))
+            .run_on_startup(false);
+        b.bridges().transports().push(transport);
+    }
     b.build().map_err(|e| e.to_string())
+}
+
+/// The Tor client and our onion service live for the whole app session.
+///
+/// Arti keeps background tasks (and the lock on its state folder) alive after
+/// a client is dropped, so a second client in the same process could never
+/// launch the onion service again. Settings changes therefore reconfigure
+/// this one instance instead of replacing it.
+pub struct TorInstance {
+    client: Arc<TorClient<PreferredRuntime>>,
+    onion: Option<String>,
+    _service: Arc<tor_hsservice::RunningOnionService>,
+}
+
+/// Creates the Tor instance on first use, or applies the current settings
+/// (bridges) to the running one.
+async fn instance(shared: &Arc<Shared>) -> Result<Arc<TorInstance>, String> {
+    let cfg = config(shared)?;
+    let mut slot = shared.tor.lock().await;
+    if let Some(existing) = slot.as_ref() {
+        existing
+            .client
+            .reconfigure(&cfg, arti_client::config::Reconfigure::AllOrNothing)
+            .map_err(|e| format!("Yeni Tor ayarı uygulanamadı, uygulamayı yeniden başlat ({e})"))?;
+        return Ok(existing.clone());
+    }
+
+    let runtime = PreferredRuntime::current().map_err(|e| e.to_string())?;
+    let client = TorClient::with_runtime(runtime)
+        .config(cfg)
+        .create_unbootstrapped()
+        .map_err(|e| e.to_string())?;
+
+    // Our onion service. Its key is created on first run and kept in the Tor
+    // state folder, so the address stays the same.
+    let svc_cfg = OnionServiceConfigBuilder::default()
+        .nickname("pippop".parse().expect("valid nickname"))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let (service, requests) = client
+        .launch_onion_service(svc_cfg)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "onion service disabled".to_string())?;
+    let onion = service
+        .onion_address()
+        .map(|h| h.display_unredacted().to_string());
+
+    // Incoming: contacts connecting to our onion service. This loop lives as
+    // long as the service; while Tor is switched off (or the app is locked)
+    // it turns every request away.
+    let in_shared = shared.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut streams = tor_hsservice::handle_rend_requests(requests);
+        while let Some(req) = streams.next().await {
+            let nonce = *in_shared.tor_accepting.lock().unwrap();
+            let port_ok = matches!(req.request(),
+                IncomingStreamRequest::Begin(b) if b.port().get() == ONION_PORT);
+            let Some(nonce) = nonce.filter(|_| port_ok) else {
+                let _ = req.reject(End::new_misc()).await;
+                continue;
+            };
+            let shared = in_shared.clone();
+            tokio::spawn(async move {
+                if let Ok(stream) = req.accept(Connected::new_empty()).await {
+                    run_connection(shared, stream, PeerKind::Tor, nonce, None).await;
+                }
+            });
+        }
+    });
+
+    // Connect to the Tor network once, in the background, for the whole
+    // session (a cancelled bootstrap cannot be restarted in Arti).
+    let boot_client = client.clone();
+    let boot_shared = shared.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = boot_client.bootstrap().await {
+            boot_shared.set_tor_status(
+                "error",
+                format!("Tor ağına bağlanılamadı; uygulamayı yeniden başlat ({e})"),
+            );
+        }
+    });
+
+    let inst = Arc::new(TorInstance {
+        client,
+        onion,
+        _service: service,
+    });
+    *slot = Some(inst.clone());
+    Ok(inst)
 }
 
 pub async fn run(shared: Arc<Shared>, my_nonce: Nonce) {
     shared.set_tor_status("starting", "Tor başlatılıyor");
-    let cfg = match config(&shared) {
-        Ok(c) => c,
+    let tor = match instance(&shared).await {
+        Ok(t) => t,
         Err(e) => return shared.set_tor_status("error", e),
     };
-    let runtime = match PreferredRuntime::current() {
-        Ok(r) => r,
-        Err(e) => return shared.set_tor_status("error", e.to_string()),
-    };
-    let client = match TorClient::with_runtime(runtime)
-        .config(cfg)
-        .create_unbootstrapped()
-    {
-        Ok(c) => c,
-        Err(e) => return shared.set_tor_status("error", e.to_string()),
-    };
-
-    // Launch our onion service. Its key is created on first run and kept in
-    // the Tor state folder, so the address stays the same.
-    let svc_cfg = match OnionServiceConfigBuilder::default()
-        .nickname("pippop".parse().expect("valid nickname"))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => return shared.set_tor_status("error", e.to_string()),
-    };
-    let (service, requests) = match client.launch_onion_service(svc_cfg) {
-        Ok(Some(x)) => x,
-        Ok(None) => return shared.set_tor_status("error", "onion service disabled"),
-        Err(e) => return shared.set_tor_status("error", e.to_string()),
-    };
-    let onion = service
-        .onion_address()
-        .map(|h| h.display_unredacted().to_string());
+    let onion = tor.onion.clone();
 
     // Put the address on our card and tell our contacts.
     {
@@ -84,41 +208,43 @@ pub async fn run(shared: Arc<Shared>, my_nonce: Nonce) {
         shared.status.lock().unwrap().onion = onion.clone();
     }
 
-    shared.set_tor_status("bootstrapping", "Tor ağına bağlanılıyor");
-    if let Err(e) = client.bootstrap().await {
-        return shared.set_tor_status("error", e.to_string());
-    }
-    shared.set_tor_status("ready", "Tor hazır");
-
-    // Incoming: contacts connecting to our onion service.
-    let in_shared = shared.clone();
-    let incoming = async move {
-        let mut streams = tor_hsservice::handle_rend_requests(requests);
-        while let Some(req) = streams.next().await {
-            let ok = matches!(req.request(), IncomingStreamRequest::Begin(b) if b.port().get() == ONION_PORT);
-            if !ok {
-                let _ = req.reject(End::new_misc()).await;
-                continue;
-            }
-            let shared = in_shared.clone();
-            tokio::spawn(async move {
-                if let Ok(stream) = req.accept(Connected::new_empty()).await {
-                    run_connection(shared, stream, PeerKind::Tor, my_nonce, None).await;
-                }
+    let via_bridge = !shared.config.lock().unwrap().bridges.is_empty();
+    let label = if via_bridge {
+        "Tor ağına köprü üzerinden bağlanılıyor"
+    } else {
+        "Tor ağına bağlanılıyor"
+    };
+    // Follow Arti's own progress reports until it can carry traffic.
+    let mut events = tor.client.bootstrap_events();
+    let started = std::time::Instant::now();
+    loop {
+        let progress = tor.client.bootstrap_status();
+        if progress.ready_for_traffic() {
+            break;
+        }
+        let mut detail = format!("{label} (%{:.0})", progress.as_frac() * 100.0);
+        // Arti does not always notice a censored network (dropped packets
+        // just look slow), so a long wait counts as "probably blocked" too.
+        let blocked = progress.blocked().is_some() || started.elapsed() > SLOW_BOOTSTRAP;
+        if blocked {
+            detail.push_str(if via_bridge {
+                " – köprüye ulaşılamıyor, Ayarlar'dan başka bir köprü dene"
+            } else {
+                " – Tor bu ağda engelleniyor olabilir, Ayarlar'dan WebTunnel köprüsü ekle"
             });
         }
-    };
+        shared.set_tor_status(if blocked { "blocked" } else { "bootstrapping" }, detail);
+        // Wake on progress, or every 15 s to re-check the "slow" rule.
+        let next = tokio::time::timeout(Duration::from_secs(15), events.next()).await;
+        if let Ok(None) = next {
+            return shared.set_tor_status("error", "Tor durdu");
+        }
+    }
+    *shared.tor_accepting.lock().unwrap() = Some(my_nonce);
+    shared.set_tor_status("ready", "Tor hazır");
 
     // Outgoing: keep a link to every contact that has an onion address.
-    let dial_shared = shared.clone();
-    let outgoing = dial_loop(dial_shared, client, onion, my_nonce);
-
-    tokio::select! {
-        _ = incoming => {}
-        _ = outgoing => {}
-    }
-    drop(service);
-    shared.set_tor_status("error", "Tor durdu");
+    dial_loop(shared, tor.client.clone(), onion, my_nonce).await;
 }
 
 async fn dial_loop(
@@ -158,5 +284,37 @@ async fn dial_loop(
             });
         }
         tokio::time::sleep(DIAL_INTERVAL).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_bridges;
+
+    const WEBTUNNEL: &str = "webtunnel [2001:db8:3a5d:cbb5:b0bb:a7f3:c9ea:58e7]:443 \
+        9F8AB6ABDD1C5E0B33DE16F0F4B41E1B9BC3D2C8 url=https://example.com/abcdef ver=0.0.1";
+    const OBFS4: &str = "obfs4 192.0.2.55:38114 316E643333645F6D79216558614D3931657A5F5F \
+        cert=YXJlIGZyZXF1ZW50bHkgZnVsbCBvZiBsaXR0bGUgbWVzc2FnZXMgeW91IGNhbiBmaW5kLg iat-mode=0";
+
+    #[test]
+    fn accepts_webtunnel_and_obfs4_lines() {
+        let text = format!("Bridge {WEBTUNNEL}\n\n  {OBFS4}  \n# comment\n");
+        let parsed = parse_bridges(&text).unwrap();
+        assert_eq!(parsed, vec![WEBTUNNEL.to_string(), OBFS4.to_string()]);
+    }
+
+    #[test]
+    fn empty_means_no_bridges() {
+        assert!(parse_bridges("  \n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_unsupported_or_broken_lines() {
+        assert!(
+            parse_bridges("snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72")
+                .is_err()
+        );
+        assert!(parse_bridges("webtunnel not-an-address").is_err());
+        assert!(parse_bridges("merhaba").is_err());
     }
 }

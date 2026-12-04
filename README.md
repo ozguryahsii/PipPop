@@ -52,6 +52,25 @@ xattr -cr /Applications/PipPop.app
   iletilir. Bu yüzden ilk tanışmayı Tor hazır olduktan sonra yapmak en
   kolayıdır. Tor'da mesajlar birkaç saniye gecikebilir.
 
+### Tor engelliyse (WebTunnel köprüsü)
+
+Bazı ağlarda (Türkiye'deki birçok internet sağlayıcısı, şirket ağları) Tor'a
+doğrudan bağlantı engellenir. Bu durumda sol üstte kırmızı **Tor: engelli ⚠**
+görünür. Ona tıklayıp **Tor köprüleri** alanına bir WebTunnel köprüsü
+yapıştırın:
+
+1. https://bridges.torproject.org adresine girin, köprü türü olarak
+   **webtunnel** seçin (ya da Telegram'da `@GetBridgesBot`).
+2. Gelen satırı (`webtunnel [....]:443 ... url=https://... ver=0.0.1`)
+   olduğu gibi yapıştırıp **Kaydet**'e basın. Yeniden başlatmaya gerek yok.
+
+WebTunnel, Tor trafiğini sıradan bir HTTPS web sitesi ziyareti gibi
+gösterir. Güvenlik değişmez: köprü sadece Tor'a giriş kapısıdır, mesajları
+ve kiminle konuştuğunuzu göremez (IP adresinizi görür, tıpkı normal Tor'daki
+ilk düğüm gibi). obfs4 köprüleri de desteklenir. Köprü desteğini Tor
+Projesi'nin resmi `lyrebird` yardımcı programı sağlar; kurulum dosyasına
+gömülüdür.
+
 Tek bilgisayarda iki profil denemek için (geliştiriciler):
 `PIPPOP_PROFILE=ikinci ./PipPop`
 
@@ -65,6 +84,7 @@ Tek bilgisayarda iki profil denemek için (geliştiriciler):
 | Masaüstü uygulama (Tauri; Windows .msi, macOS .dmg) | ✅ |
 | Yerel ağ taşıma (otomatik keşif) | ✅ |
 | Tor taşıma (gömülü Arti, onion servis) | ✅ (gerçek ağda test edilmeli) |
+| Tor köprüleri (WebTunnel, obfs4) | ✅ |
 | Bluetooth LE mesh | ⏳ (mobil ile birlikte) |
 | Android, ardından iOS | ⏳ |
 | Bağımsız güvenlik denetimi | ⏳ bkz. [SECURITY.md](SECURITY.md) |

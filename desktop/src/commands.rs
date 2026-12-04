@@ -379,11 +379,19 @@ pub async fn clear_conversation(state: S<'_>, conversation: Conversation) -> R<(
 }
 
 #[tauri::command]
-pub async fn set_config(state: S<'_>, lan: bool, tor: bool, receipts: bool) -> R<()> {
+pub async fn set_config(
+    state: S<'_>,
+    lan: bool,
+    tor: bool,
+    receipts: bool,
+    bridges: String,
+) -> R<()> {
+    let bridges = crate::net::tor::parse_bridges(&bridges)?;
     {
         let mut c = state.config.lock().unwrap();
         c.lan = lan;
         c.tor = tor;
+        c.bridges = bridges;
     }
     state.save_config();
     with_node(&state, |_, node, _| {
