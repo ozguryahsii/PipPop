@@ -48,7 +48,7 @@ jobs:
         run: npm install -g @tauri-apps/cli@^2
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: "1.26"
           cache: false
       # lyrebird: the Tor Project's pluggable-transport helper (WebTunnel,
       # obfs4), shipped next to the app for Tor bridges. Pinned to a commit.
@@ -62,7 +62,7 @@ jobs:
           out="$PWD/desktop/binaries"
           mkdir -p "$out" lb && cd lb
           go mod init lyrebird-build
-          go get "$LYREBIRD@$LYREBIRD_VERSION"
+          go get "$LYREBIRD/cmd/lyrebird@$LYREBIRD_VERSION"
           build() { GOOS=$1 GOARCH=$2 go build -trimpath -ldflags="-s -w $3" -o "$4" "$LYREBIRD/cmd/lyrebird"; }
           if [ "$RUNNER_OS" = "Windows" ]; then
             # windowsgui: no console window pops up when Tor starts it.
