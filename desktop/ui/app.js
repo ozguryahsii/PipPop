@@ -77,6 +77,32 @@ function contactName(token) {
   return c && c.nickname ? c.nickname : token;
 }
 
+// Dark (default) / light / follow the system; stored in config.json so the
+// lock screen uses it too.
+const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+function applyTheme(theme) {
+  state.theme = theme || "dark";
+  const dark = state.theme === "dark" || (state.theme === "system" && darkQuery.matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+}
+darkQuery.addEventListener("change", () => applyTheme(state.theme));
+
+function initials(name) {
+  const t = (name || "?").replace(/^PIP-/, "").trim();
+  return (t[0] || "?").toLocaleUpperCase("tr-TR");
+}
+
+function shortTime(secs) {
+  const d = new Date(secs * 1000);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
+  const y = new Date(now);
+  y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return "Dün";
+  if (now - d < 6 * 86400000) return d.toLocaleDateString("tr-TR", { weekday: "short" });
+  return d.toLocaleDateString("tr-TR", { day: "numeric", month: "short" });
+}
+
 // ─────────────────────────────── lock screen ───────────────────────────────
 
 // Removes every message and name from the window (lock).
@@ -90,19 +116,29 @@ function clearSensitive() {
   $("requests").replaceChildren();
   $("chat-view").classList.add("hidden");
   $("empty").classList.remove("hidden");
+  $("set-pane").replaceChildren();
+}
+
+function showScreen(id) {
+  for (const s of ["lock", "main", "settings"]) $(s).classList.toggle("hidden", s !== id);
 }
 
 async function showLock(keepError) {
   const st = await invoke("status");
+  applyTheme(st.config.theme);
+  $("lock-foot").textContent = `Uçtan uca şifreli · sunucusuz · Sürüm ${st.version}`;
   if (st.unlocked) return showMain();
   clearSensitive();
   document.body.classList.remove("blurred");
-  $("main").classList.add("hidden");
-  $("lock").classList.remove("hidden");
+  showScreen("lock");
   $("create-form").classList.toggle("hidden", st.has_account);
   $("unlock-form").classList.toggle("hidden", !st.has_account);
   $("restore-links").classList.toggle("hidden", st.has_account);
-  $("screen-lock-note").classList.toggle("hidden", !st.screen_locked);
+  $("lock-lead").textContent = !st.has_account
+    ? "Hiçbir bilgi istemiyoruz. Hesabın sadece bu cihazda, şifreli olarak tutulur."
+    : st.screen_locked
+      ? "Kullanılmadığı için kilitlendi. Mesajlar arka planda gelmeye devam ediyor."
+      : "Kilitli. Devam etmek için parolanı gir.";
   if (!keepError) $("lock-error").textContent = "";
   lockCountdown(st.wait_secs);
   (st.has_account ? $("unlock-pass") : $("create-pass")).focus();
@@ -267,11 +303,11 @@ $("unlock-form").addEventListener("submit", (ev) => {
 // ─────────────────────────────── main screen ───────────────────────────────
 
 async function showMain() {
-  $("lock").classList.add("hidden");
-  $("main").classList.remove("hidden");
+  showScreen("main");
   $("create-pass").value = $("create-pass2").value = "";
   const st = await invoke("status");
   if (!st.unlocked) return showLock();
+  applyTheme(st.config.theme);
   state.blur = st.config.blur;
   $("me-token").textContent = st.token;
   $("my-presence").value = st.presence || "online";
@@ -285,11 +321,11 @@ function renderNet(net) {
   if (net.seq < netSeq) return;
   netSeq = net.seq;
   const lan = $("net-lan");
-  lan.textContent = `Yerel ağ: ${net.lan_peers}`;
+  lan.querySelector("span").textContent = `Yerel ağ · ${net.lan_peers}`;
   lan.classList.toggle("on", net.lan_peers > 0);
   const tor = $("net-tor");
-  const torText = { off: "kapalı", starting: "başlıyor…", bootstrapping: "bağlanıyor…", blocked: "engelli ⚠", ready: `hazır · ${net.tor_peers} kişi`, error: "hata" };
-  tor.textContent = `Tor: ${torText[net.tor] || net.tor}`;
+  const torText = { off: "kapalı", starting: "başlıyor", bootstrapping: "bağlanıyor", blocked: "engelli", ready: net.tor_peers ? `hazır · ${net.tor_peers}` : "hazır", error: "hata" };
+  tor.querySelector("span").textContent = `Tor · ${torText[net.tor] || net.tor}`;
   tor.title = net.tor_detail || "";
   tor.classList.toggle("on", net.tor === "ready");
   // When Tor looks blocked, a click on the pill opens the bridge settings.
@@ -311,9 +347,18 @@ function dot(presence) {
   if (presence) d.title = PRESENCE_TEXT[presence];
   return d;
 }
+function avatar(conv, title) {
+  if (conv.Group !== undefined) return el("div", { cls: "av" }, icon("users", 15));
+  const p = presenceOf(conv.Direct);
+  return el("div", { cls: "av", text: initials(title) }, p ? dot(p) : null);
+}
+function badge() {
+  const b = el("span", { cls: "verified", title: "Doğrulandı" }, icon("badge-check", 14));
+  return b;
+}
 
 $("net-tor").addEventListener("click", () => {
-  if ($("net-tor").classList.contains("warn")) $("settings-btn").click();
+  if ($("net-tor").classList.contains("warn")) openSettings("network");
 });
 
 async function refreshSidebar() {
@@ -337,11 +382,11 @@ function renderRequests() {
     box.append(
       el("div", { cls: "request" },
         el("strong", { text: "Yeni kişi isteği" }),
-        el("span", { cls: "mono", text: c.token }),
-        el("span", { cls: "unverified", text: "⚠ Doğrulanmamış yeni kişi. Tanıdığın biri gibi görünüyorsa token'ını ondan yüz yüze teyit et: anahtarı değişen biri de yeni bir kişi olarak gelir." }),
+        el("span", { cls: "mono muted", text: c.token }),
+        el("span", { cls: "muted small", text: "Doğrulanmamış. Tanıdığın biri gibi görünüyorsa token'ını ondan yüz yüze teyit et; anahtarı değişen biri de yeni kişi olarak gelir." }),
         el("div", { cls: "row" },
+          el("button", { cls: "primary", text: "Kabul et", onclick: () => contactAction(c.token, "accept") }),
           el("button", { text: "Aç", onclick: () => openConversation({ Direct: c.token }) }),
-          el("button", { text: "Kabul et", onclick: () => contactAction(c.token, "accept") }),
           el("button", { cls: "danger", text: "Engelle", onclick: () => contactAction(c.token, "block") }),
         ),
       ),
@@ -354,23 +399,26 @@ function previewOf(m) {
   const who = m.from ? "" : "Sen: ";
   const c = m.content;
   if (c.Text !== undefined) return who + c.Text;
-  if (c.Attachment) return who + (c.Attachment.mime.startsWith("image/") ? "📷 Fotoğraf" : `📎 ${c.Attachment.name}`);
-  if (c.TimerChanged) return `⏱ Süre: ${timerLabel(c.TimerChanged.secs)}`;
+  if (c.Attachment) return who + (c.Attachment.mime.startsWith("image/") ? "Fotoğraf" : c.Attachment.name);
+  if (c.TimerChanged) return `Kaybolan mesajlar: ${timerLabel(c.TimerChanged.secs)}`;
   return "";
 }
 
 function renderConversations() {
   const list = $("conv-list");
   list.replaceChildren();
+  const q = $("search").value.trim().toLocaleLowerCase("tr-TR");
   for (const s of state.convs) {
+    if (q && !s.title.toLocaleLowerCase("tr-TR").includes(q)) continue;
     const isGroup = s.conversation.Group !== undefined;
     const li = el("li", { onclick: () => openConversation(s.conversation) },
-      el("span", { cls: "title" },
-        isGroup ? null : dot(presenceOf(s.conversation.Direct)),
-        el("span", { text: (isGroup ? "👥 " : "") + s.title }),
-        !isGroup && isVerified(s.conversation.Direct) ? el("span", { cls: "verified", text: "✓", title: "Doğrulandı" }) : null,
-        s.timer ? el("span", { cls: "badge", text: `⏱ ${timerLabel(s.timer)}` }) : null),
-      el("span", { cls: "preview", text: previewOf(s.last) }),
+      avatar(s.conversation, s.title),
+      el("div", { cls: "conv-main" },
+        el("div", { cls: "conv-name" },
+          el("span", { text: s.title }),
+          !isGroup && isVerified(s.conversation.Direct) ? badge() : null),
+        el("div", { cls: "preview", text: previewOf(s.last) })),
+      el("span", { cls: "time", text: s.last ? shortTime(s.last.sent_at) : "" }),
     );
     if (same(s.conversation, state.current)) li.classList.add("active");
     list.append(li);
@@ -397,15 +445,18 @@ function renderChatHeader() {
   const conv = state.current;
   const summary = state.convs.find((s) => same(s.conversation, conv));
   if (conv.Direct) {
-    $("chat-name").textContent = contactName(conv.Direct);
+    const name = contactName(conv.Direct);
+    $("chat-name").textContent = name;
     const p = presenceOf(conv.Direct);
-    $("chat-dot").className = "dot" + (p ? ` ${p}` : "");
-    const v = isVerified(conv.Direct) ? "✓ doğrulandı" : "doğrulanmadı";
-    $("chat-sub").textContent = [p ? PRESENCE_TEXT[p] : null, v, conv.Direct].filter(Boolean).join(" · ");
+    const v = isVerified(conv.Direct);
+    $("chat-badge").replaceChildren(v ? badge() : "");
+    $("chat-avatar").replaceWith(Object.assign(avatar(conv, name), { id: "chat-avatar" }));
+    $("chat-sub").textContent = [p ? PRESENCE_TEXT[p] : null, v ? "doğrulandı" : "doğrulanmadı", conv.Direct].filter(Boolean).join(" · ");
   } else {
     const g = state.groups.find((x) => x.id === conv.Group);
-    $("chat-dot").className = "dot";
     $("chat-name").textContent = g ? g.name : "Grup";
+    $("chat-badge").replaceChildren();
+    $("chat-avatar").replaceWith(Object.assign(avatar(conv, ""), { id: "chat-avatar" }));
     $("chat-sub").textContent = g ? `${g.members.length} üye` : "";
   }
   $("timer-select").value = String(summary ? summary.timer : 0);
@@ -416,7 +467,8 @@ function renderMessage(m) {
   if (c.TimerChanged) {
     const who = m.from ? contactName(m.from) : "Sen";
     const t = c.TimerChanged.secs;
-    return el("div", { cls: "system", text: t ? `⏱ ${who} kaybolan mesaj süresini ${timerLabel(t)} yaptı` : `⏱ ${who} kaybolan mesajları kapattı` });
+    return el("div", { cls: "system" }, icon("timer", 13),
+      el("span", { text: t ? `${who} kaybolan mesaj süresini ${timerLabel(t)} yaptı` : `${who} kaybolan mesajları kapattı` }));
   }
   const box = el("div", { cls: "msg" + (m.from ? "" : " mine") });
   box.dataset.id = m.id;
@@ -425,7 +477,6 @@ function renderMessage(m) {
   if (c.Attachment) box.append(renderAttachment(m, c.Attachment));
   const meta = [fmtTime(m.sent_at)];
   if (!m.from) meta.push(m.status === "Delivered" ? "✓✓" : "✓");
-  if (m.expires_at) meta.push("⏱");
   const metaEl = el("div", { cls: "meta", text: meta.join(" · ") });
   if (state.progress[m.id]) metaEl.textContent += ` · ${state.progress[m.id]}`;
   box.append(metaEl);
@@ -448,7 +499,8 @@ function renderAttachment(m, a) {
     wrap.append(img);
   } else {
     wrap.append(el("div", { cls: "file" },
-      el("span", { text: `📎 ${a.name} (${fmtSize(a.size)})` }),
+      icon("file", 18),
+      el("span", { text: `${a.name} (${fmtSize(a.size)})` }),
       a.complete ? el("button", { text: "Kaydet", onclick: () => saveAttachment(a) }) : el("span", { cls: "hint", text: m.from ? "iniyor…" : "" }),
     ));
   }
@@ -628,9 +680,9 @@ $("chat-menu-btn").addEventListener("click", () => {
       el("p", { cls: "hint", text: "Bu token'ı arkadaşının kendi uygulamasında gördüğüyle yüz yüze (ya da sesini tanıdığın bir telefon görüşmesinde) karşılaştır. Aynıysa aradaki kimse yok demektir; kişiyi \"doğrulandı\" olarak işaretle." }),
       c && c.verified
         ? el("div", { cls: "row" },
-            el("span", { cls: "verified", text: "✓ Doğrulandı" }),
+            el("span", { cls: "verified" }, icon("badge-check", 16), " Doğrulandı"),
             el("button", { text: "Doğrulamayı kaldır", onclick: () => contactAction(conv.Direct, "unverify").then(closeModal) }))
-        : el("button", { cls: "primary", text: "✓ Token aynı, doğrulandı olarak işaretle", onclick: () => contactAction(conv.Direct, "verify").then(() => { closeModal(); toast("Kişi doğrulandı."); }) }),
+        : el("button", { cls: "primary", text: "Token aynı, doğrulandı olarak işaretle", onclick: () => contactAction(conv.Direct, "verify").then(() => { closeModal(); toast("Kişi doğrulandı."); }) }),
       nick,
       el("div", { cls: "row" },
         el("button", { text: "Adı kaydet", onclick: () => contactAction(conv.Direct, "rename", nick.value).then(closeModal) }),
@@ -704,79 +756,193 @@ async function clearConversation() {
   refreshSidebar();
 }
 
-$("settings-btn").addEventListener("click", async () => {
-  const st = await invoke("status");
-  const receipts = await invoke("receipts_enabled");
-  const mk = (label, checked, help) => {
-    const cb = el("input");
-    cb.type = "checkbox";
-    cb.checked = checked;
-    return [cb, el("label", { cls: "check" }, cb, el("span", {}, el("strong", { text: label }), el("br"), el("span", { cls: "hint", text: help })))];
-  };
-  const [lan, lanRow] = mk("Yerel ağ (Wi-Fi/kablo)", st.config.lan, "Aynı ağdaki PipPop'larla doğrudan ve mesh üzerinden konuş.");
-  const [tor, torRow] = mk("Tor", st.config.tor, "Farklı yerlerdeki kişilerine IP adresin gizli kalarak ulaş.");
-  const [rec, recRow] = mk("Okundu/iletildi bilgisi", receipts, "Mesaj eline ulaşınca göndericiye ✓✓ gönder.");
-  const bridges = el("textarea", { cls: "mono" });
-  bridges.rows = 3;
-  bridges.placeholder = "webtunnel [2001:db8::1]:443 ABCD… url=https://… ver=0.0.1";
-  bridges.value = (st.config.bridges || []).join("\n");
-  const bridgeErr = el("p", { cls: "error" });
-  const opt = (sel, items, value) => {
-    for (const [v, t] of items) {
-      const o = el("option", { text: t });
-      o.value = String(v);
-      sel.append(o);
-    }
-    sel.value = String(value);
-    return sel;
-  };
-  const autoLock = opt(el("select"), [[5, "5 dakika"], [15, "15 dakika"], [60, "1 saat"], [0, "Kapalı"]], st.config.auto_lock_mins);
-  const wipeAfter = opt(el("select"), [[0, "Kapalı"], [5, "5 yanlış parolada"], [10, "10 yanlış parolada"], [20, "20 yanlış parolada"]], st.config.wipe_after);
-  const wipeWarn = el("p", { cls: "warn", text: "Dikkat: Bu sayıda yanlış parola art arda girilirse bu cihazdaki tüm PipPop verileri geri dönülmez şekilde silinir. Parolanı unutursan ya da biri bilerek yanlış girerse de silinir. Şifreli yedeğin veya kurtarma kelimelerin yoksa hiçbir şey geri gelmez." });
-  const syncWarn = () => wipeWarn.classList.toggle("hidden", wipeAfter.value === "0");
-  wipeAfter.addEventListener("change", syncWarn);
-  syncWarn();
-  const [blur, blurRow] = mk("Arka planda gizle", st.config.blur, "Başka bir pencereye geçince PipPop'un içeriği bulanıklaşır.");
-  const labeled = (label, help, ctl) => el("label", { cls: "field" }, el("strong", { text: label }), help ? el("span", { cls: "hint", text: help }) : null, ctl);
-  const securityBox = el("div", { cls: "section" },
-    el("strong", { text: "Kilit" }),
-    labeled("Otomatik kilit", "Bu kadar süre kullanılmazsa ekran kilitlenir; mesajlar arka planda gelmeye devam eder.", autoLock),
-    labeled("Yanlış parolada her şeyi sil", null, wipeAfter), wipeWarn,
-    blurRow);
-  const bridgeBox = el("div", { cls: "bridges" },
-    el("strong", { text: "Tor köprüleri (Tor engelliyse)" }),
-    el("p", { cls: "hint", text: "Tor'a doğrudan bağlanamıyorsan WebTunnel köprüsü ekle: trafiğin sıradan bir HTTPS web sitesi ziyareti gibi görünür. Köprü almak için: bridges.torproject.org adresinde \"webtunnel\" seç ya da Telegram'da @GetBridgesBot. Her satıra bir köprü. Boş bırakırsan Tor'a doğrudan bağlanılır." }),
-    bridges, bridgeErr);
-  showModal("Ayarlar", lanRow, torRow, bridgeBox, recRow, securityBox,
-    el("button", { cls: "primary", text: "Kaydet", onclick: async () => {
-      try {
-        await invoke("set_security", { autoLockMins: Number(autoLock.value), wipeAfter: Number(wipeAfter.value), blur: blur.checked });
-        state.blur = blur.checked;
-        await invoke("set_config", { lan: lan.checked, tor: tor.checked, receipts: rec.checked, bridges: bridges.value });
-      } catch (e) {
-        bridgeErr.textContent = String(e);
-        return;
-      }
-      closeModal();
-      toast("Ayarlar kaydedildi.");
-    } }),
-    el("p", { cls: "hint", text: st.net.onion ? `Tor adresin: ${st.net.onion}` : "" }),
-    el("div", { cls: "section" },
-      el("strong", { text: "Hesap ve güvenlik" }),
-      el("div", { cls: "row" },
-        el("button", { text: "💾 Şifreli yedek al", onclick: showBackup }),
-        el("button", { text: "🔑 Kurtarma kelimeleri", onclick: () => askPassword("Kurtarma kelimeleri", showWords) }),
-        el("button", { text: "🚨 Panik parolası", onclick: showPanic }),
-        el("button", { cls: "danger", text: "🗑 Her şeyi sil", onclick: showWipe }),
-      )),
-    el("div", { cls: "row" },
-      el("button", { text: "🔒 Kilitle", onclick: async () => {
-        await invoke("lock");
-        showLock();
-      } }),
-      el("button", { text: "ℹ Hakkında", onclick: () => showAbout(st.version) })),
-    el("p", { cls: "hint", text: "PipPop açık kaynaklıdır (GPL-3.0). Sunucu yok; verilerin sadece bu cihazda, şifreli." }));
+// ─────────────────────────────── settings ───────────────────────────────
+
+const SECTIONS = [
+  ["privacy", "shield", "Gizlilik"],
+  ["lock", "lock", "Kilit"],
+  ["appearance", "moon", "Görünüm"],
+  ["network", "network", "Ağ"],
+  ["backup", "hard-drive", "Yedek ve kurtarma"],
+  ["about", "info", "Hakkında"],
+];
+
+$("settings-btn").addEventListener("click", () => openSettings("lock"));
+$("settings-back").append(icon("chevron-left", 14), "Sohbetlere dön");
+$("settings-back").addEventListener("click", () => {
+  $("set-pane").replaceChildren();
+  showScreen("main");
 });
+
+async function openSettings(section) {
+  const [st, receipts] = await Promise.all([invoke("status"), invoke("receipts_enabled")]);
+  if (!st.unlocked) return showLock();
+  state.settings = { st, receipts };
+  showScreen("settings");
+  renderSettings(section);
+}
+
+function renderSettings(section) {
+  $("set-links").replaceChildren(...SECTIONS.map(([id, ic, label]) =>
+    el("button", { cls: id === section ? "on" : "", onclick: () => renderSettings(id) }, icon(ic, 17), label)));
+  const pane = $("set-pane");
+  pane.replaceChildren(...PANES[section](state.settings));
+  $("set-pane").parentElement.scrollTop = 0;
+}
+
+// Small building blocks for the settings pages.
+const row = (title, help, ctl) => el("div", { cls: "r" },
+  el("div", { cls: "t" }, el("b", { text: title }), help ? el("span", { text: help }) : null), ctl);
+const group = (...rows) => el("div", { cls: "grp" }, ...rows);
+const head = (title, lead) => [el("h1", { text: title }), el("p", { cls: "lead", text: lead })];
+function toggle(checked, onchange) {
+  const t = el("input", { cls: "tg" });
+  t.type = "checkbox";
+  t.checked = checked;
+  t.addEventListener("change", () => onchange(t.checked, t));
+  return t;
+}
+function choice(items, value, onchange) {
+  const sel = el("select");
+  for (const [v, t] of items) {
+    const o = el("option", { text: t });
+    o.value = String(v);
+    sel.append(o);
+  }
+  sel.value = String(value);
+  sel.addEventListener("change", () => onchange(sel.value, sel));
+  return sel;
+}
+async function saveSecurity(patch) {
+  const c = state.settings.st.config;
+  Object.assign(c, patch);
+  await call("set_security", { autoLockMins: c.auto_lock_mins, wipeAfter: c.wipe_after, blur: c.blur });
+  state.blur = c.blur;
+}
+
+const PANES = {
+  privacy: ({ receipts }) => [
+    ...head("Gizlilik", "Kişilerinin senin hakkında ne gördüğü."),
+    group(
+      row("Okundu / iletildi bilgisi", "Mesaj sana ulaşınca göndericiye ✓✓ gider.",
+        toggle(receipts, async (on) => {
+          await call("set_receipts", { on });
+          state.settings.receipts = on;
+        })),
+      row("Durumun", "Görünmez modda kişilerin seni çevrimdışı görür ve ✓✓ almaz.",
+        choice([["online", "Çevrimiçi"], ["busy", "Meşgul"], ["invisible", "Görünmez"]], $("my-presence").value, async (v) => {
+          await call("set_presence", { presence: v });
+          $("my-presence").value = v;
+        }))),
+    el("p", { cls: "note", text: "Telefon, e-posta ya da isim istenmez. Kişilerin seni yalnızca token'ınla tanır." }),
+  ],
+
+  lock: ({ st }) => {
+    const c = st.config;
+    const wipeNote = el("p", { cls: "warn" });
+    const syncNote = () => {
+      wipeNote.textContent = c.wipe_after
+        ? `Art arda ${c.wipe_after} yanlış parolada bu cihazdaki tüm PipPop verileri geri dönülmez şekilde silinir; parolanı unutursan ya da biri bilerek yanlış girerse de. Yedeğin veya kurtarma kelimelerin yoksa hiçbir şey geri gelmez.`
+        : "";
+      wipeNote.classList.toggle("hidden", !c.wipe_after);
+    };
+    syncNote();
+    return [
+      ...head("Kilit", "Bu cihazdaki PipPop'u başkalarından nasıl koruyacağın."),
+      group(
+        row("Otomatik kilit", "Mesajlar kilitliyken de gelmeye devam eder.",
+          choice([[5, "5 dakika"], [15, "15 dakika"], [60, "1 saat"], [0, "Kapalı"]], c.auto_lock_mins,
+            (v) => saveSecurity({ auto_lock_mins: Number(v) }))),
+        row("Arka planda gizle", "Başka pencereye geçince içerik bulanıklaşır.",
+          toggle(c.blur, (on) => saveSecurity({ blur: on }))),
+        row("Şimdi kilitle", "Ağ durur, anahtarlar bellekten silinir.",
+          el("button", { onclick: async () => { await invoke("lock"); showLock(); } }, icon("lock", 14), "Kilitle"))),
+      el("p", { cls: "note", text: "Yanlış parolalarda bekleme süresi artar: 3 denemede 5 dakika, 12 denemeden sonra 24 saat." }),
+      el("div", { cls: "lbl", text: "Acil durum" }),
+      group(
+        row("Yanlış parolada her şeyi sil", "Geri alınamaz.",
+          choice([[0, "Kapalı"], [5, "5 yanlışta"], [10, "10 yanlışta"], [20, "20 yanlışta"]], c.wipe_after, async (v) => {
+            await saveSecurity({ wipe_after: Number(v) });
+            syncNote();
+          })),
+        row("Panik parolası", "Açılışta girilirse her şey sessizce silinir.", el("button", { text: "Ayarla", onclick: showPanic })),
+        el("div", { cls: "r" },
+          el("div", { cls: "t" }, el("b", { cls: "danger", text: "Her şeyi sil" }), el("span", { text: "Hesap, kişiler, mesajlar ve dosyalar." })),
+          el("button", { cls: "danger", onclick: showWipe }, icon("trash-2", 14), "Sil"))),
+      wipeNote,
+    ];
+  },
+
+  appearance: ({ st }) => {
+    const seg = el("div", { cls: "seg" });
+    const opts = [["dark", "moon", "Koyu"], ["light", "sun", "Açık"], ["system", "monitor", "Sistem"]];
+    const paint = () => seg.replaceChildren(...opts.map(([v, ic, label]) =>
+      el("button", { cls: state.theme === v ? "on" : "", onclick: async () => {
+        await call("set_theme", { theme: v });
+        st.config.theme = v;
+        applyTheme(v);
+        paint();
+      } }, icon(ic, 14), label)));
+    paint();
+    return [
+      ...head("Görünüm", "Seçimin bu cihazda hatırlanır."),
+      group(row("Tema", null, seg)),
+      el("p", { cls: "note", text: "Varsayılan koyu. \"Sistem\" seçilirse bilgisayarının ayarını izler." }),
+    ];
+  },
+
+  network: ({ st }) => {
+    const c = st.config;
+    const lan = toggle(c.lan, () => {});
+    const tor = toggle(c.tor, () => {});
+    const bridges = el("textarea");
+    bridges.rows = 3;
+    bridges.placeholder = "webtunnel [2001:db8::1]:443 ABCD… url=https://… ver=0.0.1";
+    bridges.value = (c.bridges || []).join("\n");
+    const err = el("p", { cls: "error" });
+    const save = el("button", { cls: "primary", text: "Kaydet ve yeniden bağlan", onclick: async () => {
+      err.textContent = "";
+      save.disabled = true;
+      try {
+        await invoke("set_config", { lan: lan.checked, tor: tor.checked, receipts: state.settings.receipts, bridges: bridges.value });
+        Object.assign(c, { lan: lan.checked, tor: tor.checked });
+        toast("Ağ ayarları kaydedildi.");
+      } catch (e) {
+        err.textContent = String(e);
+      } finally {
+        save.disabled = false;
+      }
+    } });
+    return [
+      ...head("Ağ", "Mesajların hangi yollardan gideceği."),
+      group(
+        row("Yerel ağ", "Aynı Wi-Fi ya da kablodaki PipPop'larla doğrudan konuş.", lan),
+        row("Tor", "Uzaktaki kişilerine IP adresin gizli kalarak ulaş.", tor),
+        el("div", { cls: "r block bridges" },
+          el("div", { cls: "t" }, el("b", { text: "Tor köprüleri" }),
+            el("span", { text: "Tor'a bağlanamıyorsan WebTunnel köprüsü ekle; trafiğin sıradan bir web sitesi ziyareti gibi görünür. Köprü almak için bridges.torproject.org (\"webtunnel\") ya da Telegram'da @GetBridgesBot. Her satıra bir köprü." })),
+          bridges)),
+      err,
+      el("div", { cls: "row" }, save),
+      el("p", { cls: "note mono", text: st.net.onion ? `Tor adresin: ${st.net.onion}` : "" }),
+    ];
+  },
+
+  backup: () => [
+    ...head("Yedek ve kurtarma", "Bilgisayarın bozulursa ya da format atarsan geri dönebilmen için."),
+    group(
+      row("Şifreli yedek", "Kişiler, gruplar, mesajlar ve anahtarlar tek bir şifreli dosyada.", el("button", { text: "Yedek al", onclick: showBackup })),
+      row("Kurtarma kelimeleri", "24 kelime: aynı token ve aynı Tor adresi. Kişiler ve mesajlar içinde yok.",
+        el("button", { text: "Göster", onclick: () => askPassword("Kurtarma kelimeleri", showWords) }))),
+    el("p", { cls: "note", text: "Parolanı, kurtarma kelimelerini ve yedek parolanı unutursan hesabın geri getirilemez. Bunları bilen bir sunucu yok." }),
+  ],
+
+  about: ({ st }) => [
+    el("h1", { text: "PipPop – Secure Messenger" }),
+    el("p", { cls: "lead", text: `Sürüm ${st.version}` }),
+    aboutBody(),
+  ],
+};
 
 // ─────────────────────────── account & safety ───────────────────────────
 
@@ -889,7 +1055,7 @@ function showWipe() {
   }, "Hesap parolanı yazınca bu cihazdaki tüm PipPop verileri silinir ve uygulama yeniden başlar. Kişilerin seni hâlâ ekli görür ama mesajları sana ulaşmaz.");
 }
 
-function showAbout(version) {
+function aboutBody() {
   const p = (b, t) => el("p", {}, el("strong", { text: b }), t ? " " + t : "");
   const ul = (...items) => el("ul", {}, ...items.map((t) => el("li", { text: t })));
   const box = el("div", { cls: "about" },
@@ -905,13 +1071,13 @@ function showAbout(version) {
       "Panik parolası her şeyi sessizce siler."),
     p("Doğru kişiyle konuştuğundan emin ol.", "Arkadaşının token'ını yüz yüze karşılaştırıp kişiyi \"doğrulandı\" olarak işaretle. Token, anahtarının parmak izidir: anahtarı bir gün değişirse karşına yeni ve doğrulanmamış bir kişi olarak çıkar, seni uyarırız."),
     p("Açık kaynak (GPL-3.0).", "Nasıl çalıştığını herkes inceleyebilir."),
-    el("h4", { text: "Bilmen gerekenler" }),
+    el("h2", { text: "Bilmen gerekenler" }),
     ul("Bağımsız güvenlik denetimi henüz yapılmadı.",
       "Virüslü veya ele geçirilmiş bir cihazı hiçbir uygulama koruyamaz.",
       "Karşı taraf ekranı telefonla fotoğraflayabilir veya mesajı başka yere yazabilir. Kime güvendiğine dikkat et.",
       "Parolanı, kurtarma kelimelerini ve yedek parolanı unutursan hesabın geri getirilemez. Bunları bilen bir sunucu yok."),
-    el("p", { cls: "hint", text: `Sürüm ${version}` }));
-  showModal("PipPop – Secure Messenger", box);
+  );
+  return box;
 }
 
 // ─────────────────────── auto lock & background blur ───────────────────────
@@ -920,7 +1086,7 @@ function showAbout(version) {
 let lastTouch = 0;
 for (const ev of ["mousemove", "mousedown", "keydown", "wheel", "touchstart"]) {
   document.addEventListener(ev, () => {
-    if ($("main").classList.contains("hidden")) return;
+    if (!$("lock").classList.contains("hidden")) return;
     const now = Date.now();
     if (now - lastTouch < 15000) return;
     lastTouch = now;
@@ -929,7 +1095,7 @@ for (const ev of ["mousemove", "mousedown", "keydown", "wheel", "touchstart"]) {
 }
 
 function setBlurred(on) {
-  document.body.classList.toggle("blurred", on && !!state.blur && !$("main").classList.contains("hidden"));
+  document.body.classList.toggle("blurred", on && !!state.blur && $("lock").classList.contains("hidden"));
 }
 window.addEventListener("blur", () => setBlurred(true));
 window.addEventListener("focus", () => setBlurred(false));
@@ -973,6 +1139,17 @@ async function onEvent(e) {
   }
   refreshSidebar();
 }
+
+$("search").addEventListener("input", renderConversations);
+$("search-ic").replaceWith(icon("search", 15));
+$("add-contact-btn").append(icon("user-plus", 18));
+$("new-group-btn").append(icon("users", 18));
+$("settings-btn").append(icon("settings", 18));
+$("chat-menu-btn").append(icon("ellipsis", 18));
+$("attach-btn").append(icon("paperclip", 18));
+$("send-btn").prepend(icon("send", 15));
+$("timer-ic").replaceWith(icon("timer", 14));
+$("modal-close").append(icon("x", 18));
 
 async function boot() {
   await T.event.listen("pippop://event", (ev) => onEvent(ev.payload));

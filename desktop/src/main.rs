@@ -118,6 +118,8 @@ fn main() {
             commands::password_strength,
             commands::touch,
             commands::set_security,
+            commands::set_theme,
+            commands::set_receipts,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PipPop");

@@ -136,6 +136,26 @@ pub async fn set_security(state: S<'_>, auto_lock_mins: u32, wipe_after: u32, bl
     Ok(())
 }
 
+/// Dark / light / follow the system. Works on the lock screen too.
+#[tauri::command]
+pub fn set_theme(state: S<'_>, theme: String) -> R<()> {
+    if !matches!(theme.as_str(), "dark" | "light" | "system") {
+        return Err("Geçersiz ayar.".into());
+    }
+    state.config.lock().unwrap().theme = theme;
+    state.save_config();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_receipts(state: S<'_>, on: bool) -> R<()> {
+    with_node(&state, |_, node, _| {
+        node.engine.settings.send_receipts = on;
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn lock(state: S<'_>) -> R<()> {
     state.lock().await;

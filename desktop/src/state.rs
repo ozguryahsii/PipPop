@@ -76,6 +76,14 @@ pub struct Config {
     /// Blur the window while it is in the background.
     #[serde(default)]
     pub blur: bool,
+    /// "dark" (default), "light" or "system". Kept outside the vault so the
+    /// lock screen uses it too.
+    #[serde(default = "default_theme")]
+    pub theme: String,
+}
+
+fn default_theme() -> String {
+    "dark".into()
 }
 
 fn default_auto_lock() -> u32 {
@@ -91,6 +99,7 @@ impl Default for Config {
             auto_lock_mins: default_auto_lock(),
             wipe_after: 0,
             blur: false,
+            theme: default_theme(),
         }
     }
 }

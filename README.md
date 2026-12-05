@@ -165,6 +165,7 @@ Tek bilgisayarda iki profil denemek için (geliştiriciler):
 | Güçlü parola, yanlış parolada bekleme/silme, otomatik kilit | ✅ |
 | Ekran kaydı engeli, arka planda bulanıklaştırma, kişi doğrulama | ✅ |
 | Teslim garantisi (onay gelene kadar tekrar sunma) | ✅ |
+| Yeni arayüz, koyu / açık / sistem teması (varsayılan koyu) | ✅ |
 | Birden fazla cihaz (aynı hesap) | ⏳ ileride |
 | Bluetooth LE mesh | ⏳ (mobil ile birlikte) |
 | Android, ardından iOS | ⏳ |
@@ -279,6 +280,22 @@ Ayrıntılı tehdit modeli: [SECURITY.md](SECURITY.md).
   işletim sistemi (takas dosyası, yedekleme) eski kopyalar tutabilir.
   Adli incelemeye karşı tam disk şifrelemesi (BitLocker / FileVault)
   kullanın.
+
+## Sürümler
+
+Her sürüm git'te `vX.Y.Z` etiketiyle işaretlenir (`git tag`). Kurulum
+dosyalarının ve indirilen paketlerin adında sürüm yazar
+(ör. `PipPop-0.3.0-windows-msi` → `PipPop_0.3.0_x64_en-US.msi`). Uygulama
+içinde sürüm, kilit ekranının altında ve Ayarlar → Hakkında'da görünür.
+
+| Sürüm | Öne çıkanlar |
+|---|---|
+| 0.3.0 | Yeni arayüz (koyu/açık tema, ayrı Ayarlar ekranı) |
+| 0.2.0 | Güçlü parola, yanlış parolada bekleme/silme, otomatik kilit, ekran kaydı engeli, kişi doğrulama, teslim garantisi |
+
+Arayüzdeki yazı tipleri (Geist, Source Serif 4, IBM Plex Mono; SIL Open
+Font License) ve simgeler (Lucide; ISC) uygulamanın içinde gelir, internetten
+yüklenmez.
 
 ## Geliştirme
 
