@@ -85,7 +85,13 @@ jobs:
         run: |
           bin=target/universal-apple-darwin/release/pippop-desktop
           otool -L "$bin"
-          ls -la target/universal-apple-darwin/release/bundle/macos/PipPop.app/Contents/MacOS/
+          # The shipped .dmg must contain the bridge helper next to the app.
+          dmg=$(ls target/universal-apple-darwin/release/bundle/dmg/*.dmg)
+          mnt=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
+          ls -la "$mnt/PipPop.app/Contents/MacOS/"
+          lipo -info "$mnt/PipPop.app/Contents/MacOS/lyrebird"
+          hdiutil detach "$mnt"
           if otool -L "$bin" | grep -E "/opt/homebrew|/usr/local"; then
             echo "Binary links a Homebrew library; it would crash on users' Macs" >&2
             exit 1
