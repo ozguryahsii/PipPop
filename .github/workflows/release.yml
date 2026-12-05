@@ -68,10 +68,13 @@ jobs:
             # windowsgui: no console window pops up when Tor starts it.
             build windows amd64 "-H=windowsgui" "$out/lyrebird-x86_64-pc-windows-msvc.exe"
           else
-            build darwin arm64 "" lyrebird-arm64
-            build darwin amd64 "" lyrebird-amd64
-            lipo -create -output "$out/lyrebird-universal-apple-darwin" lyrebird-arm64 lyrebird-amd64
-            codesign --force -s - "$out/lyrebird-universal-apple-darwin"
+            # A universal build compiles each architecture separately, so
+            # Tauri wants all three files.
+            build darwin arm64 "" "$out/lyrebird-aarch64-apple-darwin"
+            build darwin amd64 "" "$out/lyrebird-x86_64-apple-darwin"
+            lipo -create -output "$out/lyrebird-universal-apple-darwin" \
+              "$out/lyrebird-aarch64-apple-darwin" "$out/lyrebird-x86_64-apple-darwin"
+            for f in "$out"/lyrebird-*-apple-darwin; do codesign --force -s - "$f"; done
           fi
           ls -la "$out"
       - name: Build installer
@@ -82,6 +85,7 @@ jobs:
         run: |
           bin=target/universal-apple-darwin/release/pippop-desktop
           otool -L "$bin"
+          ls -la target/universal-apple-darwin/release/bundle/macos/PipPop.app/Contents/MacOS/
           if otool -L "$bin" | grep -E "/opt/homebrew|/usr/local"; then
             echo "Binary links a Homebrew library; it would crash on users' Macs" >&2
             exit 1
