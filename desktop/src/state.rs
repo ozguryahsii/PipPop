@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use pippop_core::envelope::Packet;
 use pippop_core::mesh::{MeshMessage, PeerId, Router, RouterConfig};
@@ -33,6 +33,8 @@ use tokio::sync::{Mutex, mpsc};
 pub const EVENT_CHANNEL: &str = "pippop://event";
 pub const STATUS_CHANNEL: &str = "pippop://status";
 pub const REMOVED_CHANNEL: &str = "pippop://removed";
+/// The screen locked itself after being idle.
+pub const LOCKED_CHANNEL: &str = "pippop://locked";
 
 /// Written when "delete everything" ran while Tor was running and its folder
 /// (with the old onion key) could not be removed yet.
@@ -65,6 +67,19 @@ pub struct Config {
     /// Empty = connect to Tor directly.
     #[serde(default)]
     pub bridges: Vec<String>,
+    /// Lock the screen after this many idle minutes (0 = never).
+    #[serde(default = "default_auto_lock")]
+    pub auto_lock_mins: u32,
+    /// Delete everything after this many wrong passwords in a row (0 = off).
+    #[serde(default)]
+    pub wipe_after: u32,
+    /// Blur the window while it is in the background.
+    #[serde(default)]
+    pub blur: bool,
+}
+
+fn default_auto_lock() -> u32 {
+    5
 }
 
 impl Default for Config {
@@ -73,6 +88,9 @@ impl Default for Config {
             lan: true,
             tor: true,
             bridges: Vec::new(),
+            auto_lock_mins: default_auto_lock(),
+            wipe_after: 0,
+            blur: false,
         }
     }
 }
@@ -127,6 +145,18 @@ pub struct Shared {
     pub tor_accepting: std::sync::Mutex<Option<crate::net::Nonce>>,
     /// When we last told our contacts our status (0 = announce soon).
     pub presence_sent: AtomicU64,
+    /// Screen lock: the app keeps running (receiving and relaying messages)
+    /// but shows nothing and accepts no command until the password is
+    /// entered again. The full lock (🔒) forgets the keys instead.
+    pub screen_locked: AtomicBool,
+    /// Last user activity, for the automatic screen lock.
+    pub last_active: AtomicU64,
+}
+
+/// Result of a password check.
+enum Checked {
+    Account(VaultKey, zeroize::Zeroizing<Vec<u8>>),
+    Panic,
 }
 
 pub type Sends = Vec<(PeerId, MeshMessage)>;
@@ -153,6 +183,8 @@ impl Shared {
             tor: Mutex::new(None),
             tor_accepting: std::sync::Mutex::new(None),
             presence_sent: AtomicU64::new(0),
+            screen_locked: AtomicBool::new(false),
+            last_active: AtomicU64::new(unix_now()),
         });
         if !shared.guard_path().exists() {
             let _ = shared.write_decoy_guard();
@@ -214,26 +246,27 @@ impl Shared {
         };
         self.save(&node)?;
         *self.node.lock().await = Some(node);
+        self.screen_locked.store(false, Ordering::Relaxed);
+        self.touch();
         Ok(())
     }
 
-    /// Checks `passphrase` against the vault (slow: Argon2).
-    pub async fn check_password(
-        &self,
-        passphrase: &str,
-    ) -> Result<(VaultKey, zeroize::Zeroizing<Vec<u8>>), String> {
-        let file = std::fs::read(self.vault_path()).map_err(|e| e.to_string())?;
-        let passphrase = passphrase.to_owned();
-        // Argon2 is deliberately slow; keep it off the async workers.
-        tokio::task::spawn_blocking(move || VaultKey::unlock(&passphrase, &file))
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|_| "Parola yanlış.".to_string())
+    /// Seconds before the next password may be tried (0 = now).
+    pub fn wait_secs(&self) -> u64 {
+        crate::security::Attempts::load(&self.data_dir).wait_secs(unix_now())
     }
 
-    /// Unlock with the account password. The panic password instead wipes
-    /// everything and opens a new, empty account with it, without a word.
-    pub async fn unlock(&self, passphrase: &str) -> Result<(), String> {
+    /// Every password entry goes through here: the wait after wrong
+    /// passwords, the optional wipe after too many, and (at the lock screen
+    /// only) the panic password.
+    async fn attempt(&self, passphrase: &str, allow_panic: bool) -> Result<Checked, String> {
+        use crate::security::{Attempts, wait_text};
+        let now = unix_now();
+        let mut attempts = Attempts::load(&self.data_dir);
+        let wait = attempts.wait_secs(now);
+        if wait > 0 {
+            return Err(wait_text(wait));
+        }
         let vault = std::fs::read(self.vault_path()).map_err(|e| e.to_string())?;
         let guard = std::fs::read(self.guard_path()).unwrap_or_default();
         // Both checks always run, side by side, so the time is the same
@@ -245,16 +278,70 @@ impl Shared {
         });
         let real = real.await.map_err(|e| e.to_string())?;
         let panic = panic.await.map_err(|e| e.to_string())?;
-        let (key, plain) = match real {
-            Ok(r) => r,
-            Err(_) if panic => {
-                self.wipe().await;
-                return self.create_account(passphrase).await;
+        match real {
+            Ok((key, plain)) => {
+                Attempts::clear(&self.data_dir);
+                Ok(Checked::Account(key, plain))
             }
-            Err(_) => return Err("Parola yanlış.".into()),
+            Err(_) if panic && allow_panic => Ok(Checked::Panic),
+            Err(_) => {
+                attempts.record_failure(now);
+                let wipe_after = self.config.lock().unwrap().wipe_after;
+                if wipe_after > 0 && attempts.failures >= wipe_after {
+                    self.wipe().await;
+                    return Err("Parola yanlış.".into());
+                }
+                attempts.save(&self.data_dir);
+                let wait = attempts.wait_secs(now);
+                let mut msg = if wait > 0 {
+                    wait_text(wait)
+                } else {
+                    "Parola yanlış.".into()
+                };
+                if wipe_after > 0 {
+                    let left = wipe_after - attempts.failures;
+                    if left <= 3 {
+                        msg.push_str(&format!(
+                            " Dikkat: {left} yanlış denemeden sonra bu cihazdaki tüm PipPop verileri silinecek."
+                        ));
+                    }
+                }
+                Err(msg)
+            }
+        }
+    }
+
+    /// Checks the account password (for settings that ask for it).
+    pub async fn check_password(&self, passphrase: &str) -> Result<(), String> {
+        match self.attempt(passphrase, false).await? {
+            Checked::Account(..) => Ok(()),
+            Checked::Panic => Err("Parola yanlış.".into()),
+        }
+    }
+
+    /// Unlock with the account password (from the full lock or the screen
+    /// lock). The panic password instead wipes everything and opens a new,
+    /// empty account with it, without a word. Returns whether networking
+    /// must be started (it keeps running under the screen lock).
+    pub async fn unlock(&self, passphrase: &str) -> Result<bool, String> {
+        let (key, plain) = match self.attempt(passphrase, true).await? {
+            Checked::Account(key, plain) => (key, plain),
+            Checked::Panic => {
+                self.wipe().await;
+                self.create_account(passphrase).await?;
+                return Ok(true);
+            }
         };
+        self.touch();
+        if self.node.lock().await.is_some() {
+            self.screen_locked.store(false, Ordering::Relaxed);
+            return Ok(false);
+        }
         let engine = Engine::import_state(&plain).map_err(|e| e.to_string())?;
         let mut router = Router::new(RouterConfig::default());
+        // Our own undelivered messages must survive the import even if the
+        // app was closed for longer than packets live.
+        router.set_pinned(engine.undelivered_packets());
         if let Ok(mesh) = std::fs::read(self.mesh_path())
             && let Ok(plain) = key.open(&mesh)
             && let Ok(packets) = serde_json::from_slice::<Vec<Packet>>(&plain)
@@ -267,7 +354,15 @@ impl Shared {
             key,
             dirty: false,
         });
-        Ok(())
+        Ok(true)
+    }
+
+    pub fn touch(&self) {
+        self.last_active.store(unix_now(), Ordering::Relaxed);
+    }
+
+    pub fn is_screen_locked(&self) -> bool {
+        self.screen_locked.load(Ordering::Relaxed)
     }
 
     pub fn save(&self, node: &Node) -> Result<(), String> {
@@ -303,6 +398,7 @@ impl Shared {
 
     /// Save, forget all keys, drop every connection.
     pub async fn lock(&self) {
+        self.screen_locked.store(false, Ordering::Relaxed);
         self.stop_network();
         let mut guard = self.node.lock().await;
         if let Some(node) = guard.as_ref() {
@@ -358,6 +454,8 @@ impl Shared {
             let _ = std::fs::remove_dir_all(self.data_dir.join("tor"));
         }
         let _ = self.write_decoy_guard();
+        crate::security::Attempts::clear(&self.data_dir);
+        self.screen_locked.store(false, Ordering::Relaxed);
         let mut st = self.status.lock().unwrap();
         *st = NetStatus {
             tor: "off".into(),
@@ -454,6 +552,7 @@ impl Shared {
         Self::originate(&mut node, packets, &mut Vec::new());
         self.save(&node)?;
         *self.node.lock().await = Some(node);
+        self.touch();
         Ok(())
     }
 
@@ -508,6 +607,7 @@ impl Shared {
         for p in packets {
             sends.extend(node.router.originate(p, now).send);
         }
+        node.router.set_pinned(node.engine.undelivered_packets());
         node.dirty = true;
     }
 
@@ -535,6 +635,11 @@ impl Shared {
     }
 
     pub fn emit_events(&self, events: &[Event]) {
+        // Nothing reaches the window while the screen is locked; it reloads
+        // everything after unlocking.
+        if self.is_screen_locked() {
+            return;
+        }
         for e in events {
             let _ = self.app.emit(EVENT_CHANNEL, e);
         }
@@ -634,11 +739,17 @@ impl Shared {
             if !removed.is_empty() {
                 node.dirty = true;
             }
+            // Keep (and renew) our messages until they are confirmed.
+            node.router.set_pinned(node.engine.undelivered_packets());
             if now.is_multiple_of(60) {
+                if node.router.renew_pinned(now) > 0 {
+                    node.dirty = true;
+                }
                 node.router.expire(now);
             }
             removed
         };
+        self.auto_lock(now);
         if !removed.is_empty() {
             self.remove_files(&removed);
             let _ = self.app.emit(REMOVED_CHANNEL, &removed);
@@ -655,6 +766,18 @@ impl Shared {
             self.dispatch(sends);
         }
         self.save_if_dirty().await;
+    }
+
+    fn auto_lock(&self, now: u64) {
+        let mins = self.config.lock().unwrap().auto_lock_mins as u64;
+        if mins == 0 || self.is_screen_locked() {
+            return;
+        }
+        let idle = now.saturating_sub(self.last_active.load(Ordering::Relaxed));
+        if idle >= mins * 60 {
+            self.screen_locked.store(true, Ordering::Relaxed);
+            let _ = self.app.emit(LOCKED_CHANNEL, ());
+        }
     }
 
     pub fn set_tor_status(&self, state: &str, detail: impl Into<String>) {

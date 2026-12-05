@@ -18,7 +18,7 @@ use vodozemac::olm::{OlmMessage, Session, SessionConfig, SessionPickle};
 use zeroize::Zeroizing;
 
 use crate::attachment::{self, Assembler, AttachmentId, AttachmentManifest, EncryptedChunk};
-use crate::envelope::{self, DEFAULT_TTL_SECS, MAX_TTL_SECS, Packet};
+use crate::envelope::{self, DEFAULT_TTL_SECS, MAX_TTL_SECS, Packet, PacketId};
 use crate::error::{Error, Result};
 use crate::identity::{ContactCard, Identity, IdentityState, Token};
 use crate::protocol::*;
@@ -72,6 +72,8 @@ pub struct ContactInfo {
     pub card: String,
     /// Their status dot (only accepted contacts share it).
     pub presence: Presence,
+    /// We compared their token face to face (or by phone) and marked it.
+    pub verified: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -239,6 +241,7 @@ struct Contact {
     added_at: u64,
     /// Their last announced status and until when it is valid. Not saved.
     presence: Option<(Presence, u64)>,
+    verified: bool,
 }
 
 struct OutboundGroup {
@@ -318,7 +321,27 @@ pub struct Engine {
     orphan_chunks: Vec<EncryptedChunk>,
     pending: Vec<Pending>,
     pub settings: Settings,
+    /// Our messages not yet confirmed by their recipients, with the packets
+    /// that carry them. The device keeps (and keeps re-offering) those
+    /// packets until the recipient's receipt arrives.
+    outbox: Vec<Outgoing>,
+    /// While sending a message: which packets went to whom.
+    tracking: Option<Vec<(Token, PacketId)>>,
+    /// The packet being opened right now, and the receipts we sent for
+    /// earlier packets, so a re-sent copy can be answered again. Not saved.
+    current_packet: Option<PacketId>,
+    acks: HashMap<PacketId, (Token, MessageId)>,
 }
+
+/// One message on its way to one recipient.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Outgoing {
+    msg: String,
+    to: Token,
+    packets: Vec<PacketId>,
+}
+
+const MAX_ACKS: usize = 10_000;
 
 impl Engine {
     /// A brand-new anonymous account. No questions asked.
@@ -355,6 +378,10 @@ impl Engine {
             orphan_chunks: Vec::new(),
             pending: Vec::new(),
             settings: Settings::default(),
+            outbox: Vec::new(),
+            tracking: None,
+            current_packet: None,
+            acks: HashMap::new(),
         }
     }
 
@@ -403,21 +430,52 @@ impl Engine {
                     confirmed: false,
                     added_at: now,
                     presence: None,
+                    verified: false,
                 },
             );
         }
         token
     }
 
-    pub fn accept_contact(&mut self, token: &Token) -> Result<()> {
+    /// Accept a contact request. Returns the receipts for the messages
+    /// they sent before (strangers get none), so their device can stop
+    /// carrying them.
+    pub fn accept_contact(&mut self, token: &Token, now: u64) -> Result<Vec<Packet>> {
         self.contacts
             .get_mut(token)
             .ok_or(Error::UnknownContact)?
             .status = ContactStatus::Accepted;
+        let ids: Vec<MessageId> = self
+            .messages(&Conversation::Direct(token.clone()))
+            .iter()
+            .filter(|m| m.from.as_ref() == Some(token))
+            .rev()
+            .take(500)
+            .filter_map(|m| from_hex::<16>(&m.id).ok())
+            .collect();
+        if ids.is_empty()
+            || !self.settings.send_receipts
+            || self.settings.presence == MyPresence::Invisible
+        {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .direct_packet(token, DirectBody::Receipt { ids }, now)
+            .into_iter()
+            .collect())
+    }
+
+    /// Mark that the user compared this contact's token in person.
+    pub fn set_verified(&mut self, token: &Token, verified: bool) -> Result<()> {
+        self.contacts
+            .get_mut(token)
+            .ok_or(Error::UnknownContact)?
+            .verified = verified;
         Ok(())
     }
 
     pub fn block_contact(&mut self, token: &Token) -> Result<()> {
+        self.outbox.retain(|o| &o.to != token);
         self.contacts
             .get_mut(token)
             .ok_or(Error::UnknownContact)?
@@ -437,6 +495,7 @@ impl Engine {
     pub fn remove_contact(&mut self, token: &Token) -> Result<()> {
         let c = self.contacts.remove(token).ok_or(Error::UnknownContact)?;
         self.by_identity_key.remove(&c.card.identity_key);
+        self.outbox.retain(|o| &o.to != token);
         self.messages
             .remove(&Conversation::Direct(token.clone()).key());
         Ok(())
@@ -454,6 +513,7 @@ impl Engine {
                     Some((p, until)) if now < until => p,
                     _ => Presence::Offline,
                 },
+                verified: c.verified,
             })
             .collect()
     }
@@ -530,12 +590,62 @@ impl Engine {
             ciphertext,
         };
         let body = envelope::seal(&contact.card.inbox_public_key()?, &inner.to_bytes())?;
-        Ok(Packet::new(body, now, ttl))
+        let packet = Packet::new(body, now, ttl);
+        if let Some(t) = self.tracking.as_mut() {
+            t.push((token.clone(), packet.id));
+        }
+        Ok(packet)
     }
 
-    fn seal_to(card: &ContactCard, inner: &Inner, now: u64) -> Result<Packet> {
+    fn seal_to(&mut self, card: &ContactCard, inner: &Inner, now: u64) -> Result<Packet> {
         let body = envelope::seal(&card.inbox_public_key()?, &inner.to_bytes())?;
-        Ok(Packet::new(body, now, DEFAULT_TTL_SECS))
+        let packet = Packet::new(body, now, DEFAULT_TTL_SECS);
+        if let Some(t) = self.tracking.as_mut() {
+            t.push((card.token(), packet.id));
+        }
+        Ok(packet)
+    }
+
+    // ─────────────────────────── delivery ───────────────────────────
+
+    /// Run `f` (which creates the packets of message `msg`) and remember
+    /// those packets until each recipient confirms the message.
+    fn tracked<T>(&mut self, msg: &str, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.tracking = Some(Vec::new());
+        let result = f(self);
+        let sent = self.tracking.take().unwrap_or_default();
+        if result.is_ok() {
+            let mut by_recipient: BTreeMap<Token, Vec<PacketId>> = BTreeMap::new();
+            for (to, id) in sent {
+                by_recipient.entry(to).or_default().push(id);
+            }
+            let me = self.my_token();
+            for (to, packets) in by_recipient {
+                if to != me {
+                    self.outbox.push(Outgoing {
+                        msg: msg.to_owned(),
+                        to,
+                        packets,
+                    });
+                }
+            }
+        }
+        result
+    }
+
+    /// Packets of our messages that have not been confirmed yet. The router
+    /// keeps these (and renews them before they expire) instead of
+    /// dropping them after the usual lifetime.
+    pub fn undelivered_packets(&self) -> HashSet<PacketId> {
+        self.outbox
+            .iter()
+            .flat_map(|o| o.packets.iter().copied())
+            .collect()
+    }
+
+    fn forget_outbox(&mut self, removed: &[RemovedMessage]) {
+        let ids: HashSet<&str> = removed.iter().map(|r| r.id.as_str()).collect();
+        self.outbox.retain(|o| !ids.contains(o.msg.as_str()));
     }
 
     // ──────────────────────────── presence ────────────────────────────
@@ -604,8 +714,11 @@ impl Engine {
                 packets.push(p);
             }
         }
-        // Anything waiting for keys from before the backup will not arrive.
+        // Anything waiting for keys from before the backup will not arrive,
+        // and our unconfirmed packets from back then are gone with the old
+        // device.
         self.pending.clear();
+        self.outbox.clear();
         packets
     }
 
@@ -632,16 +745,13 @@ impl Engine {
         let id: MessageId = random_array()?;
         let conversation = Conversation::Direct(token.clone());
         let timer = self.timer(&conversation);
-        let packet = self.direct_packet(
-            token,
-            DirectBody::Text {
-                id,
-                sent_at: now,
-                text: text.clone(),
-                timer,
-            },
-            now,
-        )?;
+        let body = DirectBody::Text {
+            id,
+            sent_at: now,
+            text: text.clone(),
+            timer,
+        };
+        let packet = self.tracked(&hex(&id), |e| e.direct_packet(token, body, now))?;
         let msg = StoredMessage {
             id: hex(&id),
             conversation,
@@ -696,6 +806,24 @@ impl Engine {
             status: MessageStatus::Sent,
             expires_at: expiry(now, timer),
         };
+        let packets = self.tracked(&hex(&id), |e| {
+            e.attachment_packets(conversation, id, now, manifest, chunks, caption, timer)
+        })?;
+        self.push_message(msg.clone());
+        Ok((msg, packets))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attachment_packets(
+        &mut self,
+        conversation: &Conversation,
+        id: MessageId,
+        now: u64,
+        manifest: attachment::AttachmentManifest,
+        chunks: Vec<EncryptedChunk>,
+        caption: String,
+        timer: u32,
+    ) -> Result<Vec<Packet>> {
         let mut packets = Vec::new();
         match conversation {
             Conversation::Direct(token) => {
@@ -712,7 +840,7 @@ impl Engine {
                 )?);
                 let card = self.contacts[token].card.clone();
                 for c in chunks {
-                    packets.push(Self::seal_to(&card, &Inner::Chunk(c), now)?);
+                    packets.push(self.seal_to(&card, &Inner::Chunk(c), now)?);
                 }
             }
             Conversation::Group(gid) => {
@@ -732,13 +860,12 @@ impl Engine {
                 for c in chunks {
                     let inner = Inner::Chunk(c);
                     for card in &recipients {
-                        packets.push(Self::seal_to(card, &inner, now)?);
+                        packets.push(self.seal_to(card, &inner, now)?);
                     }
                 }
             }
         }
-        self.push_message(msg.clone());
-        Ok((msg, packets))
+        Ok(packets)
     }
 
     /// Strip metadata from a photo, downscale it and send it.
@@ -974,7 +1101,7 @@ impl Engine {
             ciphertext,
         };
         for card in &recipients {
-            packets.push(Self::seal_to(card, &inner, now)?);
+            packets.push(self.seal_to(card, &inner, now)?);
         }
         Ok(packets)
     }
@@ -990,16 +1117,13 @@ impl Engine {
         let id: MessageId = random_array()?;
         let conversation = Conversation::Group(group_id.to_owned());
         let timer = self.timer(&conversation);
-        let packets = self.group_packets(
-            &gid,
-            GroupBody::Text {
-                id,
-                sent_at: now,
-                text: text.clone(),
-                timer,
-            },
-            now,
-        )?;
+        let body = GroupBody::Text {
+            id,
+            sent_at: now,
+            text: text.clone(),
+            timer,
+        };
+        let packets = self.tracked(&hex(&id), |e| e.group_packets(&gid, body, now))?;
         let msg = StoredMessage {
             id: hex(&id),
             conversation,
@@ -1092,6 +1216,7 @@ impl Engine {
         }
         self.messages.retain(|_, v| !v.is_empty());
         self.forget_assemblies(&removed);
+        self.forget_outbox(&removed);
         removed
     }
 
@@ -1106,6 +1231,7 @@ impl Engine {
         let m = list.remove(pos);
         let r = removed_of(&m);
         self.forget_assemblies(std::slice::from_ref(&r));
+        self.forget_outbox(std::slice::from_ref(&r));
         Some(r)
     }
 
@@ -1119,6 +1245,7 @@ impl Engine {
             .map(removed_of)
             .collect();
         self.forget_assemblies(&removed);
+        self.forget_outbox(&removed);
         removed
     }
 
@@ -1208,11 +1335,20 @@ impl Engine {
     /// (the normal case for packets we are only relaying).
     pub fn receive(&mut self, packet: &Packet, now: u64) -> Option<Outcome> {
         let plain = Zeroizing::new(envelope::open(self.identity.inbox_secret(), &packet.body)?);
-        let inner = Inner::from_bytes(&plain).ok()?;
         let mut out = Outcome::default();
+        // A renewed copy of a message we already have: our receipt must have
+        // been lost, so confirm it again (the message itself cannot be
+        // decrypted twice).
+        if let Some((token, id)) = self.acks.get(&packet.id).cloned() {
+            self.receipt_to(&token, id, true, now, &mut out);
+            return Some(out);
+        }
+        let inner = Inner::from_bytes(&plain).ok()?;
+        self.current_packet = Some(packet.id);
         if let Handled::Defer = self.handle_inner(&inner, now, &mut out) {
             self.defer(Pending::Inner { inner, at: now });
         }
+        self.current_packet = None;
         self.retry_pending(now, &mut out);
         Some(out)
     }
@@ -1462,6 +1598,10 @@ impl Engine {
             }
             DirectBody::Receipt { ids } => {
                 let ids: HashSet<String> = ids.iter().map(|i| hex(i)).collect();
+                // They have it: stop carrying those packets for them.
+                self.outbox
+                    .retain(|o| !(o.to == token && ids.contains(&o.msg)));
+                self.confirm_group_messages(&ids, out);
                 let mut confirmed = Vec::new();
                 if let Some(list) = self.messages.get_mut(&conversation.key()) {
                     for m in list
@@ -1574,17 +1714,63 @@ impl Engine {
         Handled::Done
     }
 
+    /// Our group messages whose every recipient has now confirmed them.
+    fn confirm_group_messages(&mut self, ids: &HashSet<String>, out: &mut Outcome) {
+        let waiting: HashSet<&str> = self.outbox.iter().map(|o| o.msg.as_str()).collect();
+        for list in self.messages.values_mut() {
+            let mut confirmed = Vec::new();
+            for m in list.iter_mut().filter(|m| {
+                m.from.is_none()
+                    && matches!(m.conversation, Conversation::Group(_))
+                    && ids.contains(&m.id)
+                    && !waiting.contains(m.id.as_str())
+                    && m.status == MessageStatus::Sent
+            }) {
+                m.status = MessageStatus::Delivered;
+                confirmed.push(m.id.clone());
+            }
+            if let (false, Some(first)) = (confirmed.is_empty(), list.first()) {
+                out.events.push(Event::Delivered {
+                    conversation: first.conversation.clone(),
+                    ids: confirmed,
+                });
+            }
+        }
+    }
+
     fn send_receipt(&mut self, token: &Token, id: MessageId, now: u64, out: &mut Outcome) {
-        let accepted = self
-            .contacts
-            .get(token)
-            .is_some_and(|c| c.status == ContactStatus::Accepted);
+        self.receipt_to(token, id, false, now, out);
+    }
+
+    /// Group members we have not accepted as contacts still confirm group
+    /// messages to their sender, so the sender can stop carrying them.
+    fn group_receipt(&mut self, token: &Token, id: MessageId, now: u64, out: &mut Outcome) {
+        self.receipt_to(token, id, true, now, out);
+    }
+
+    fn receipt_to(
+        &mut self,
+        token: &Token,
+        id: MessageId,
+        group: bool,
+        now: u64,
+        out: &mut Outcome,
+    ) {
+        let allowed = self.contacts.get(token).is_some_and(|c| {
+            c.status == ContactStatus::Accepted || (group && c.status == ContactStatus::GroupOnly)
+        });
         if self.settings.send_receipts
             && self.settings.presence != MyPresence::Invisible
-            && accepted
+            && allowed
             && let Ok(p) = self.direct_packet(token, DirectBody::Receipt { ids: vec![id] }, now)
         {
             out.outgoing.push(p);
+            if let Some(packet) = self.current_packet {
+                if self.acks.len() >= MAX_ACKS {
+                    self.acks.clear();
+                }
+                self.acks.insert(packet, (token.clone(), id));
+            }
         }
     }
 
@@ -1714,7 +1900,7 @@ impl Engine {
                 let msg = StoredMessage {
                     id: hex(&id),
                     conversation,
-                    from: Some(token),
+                    from: Some(token.clone()),
                     sent_at,
                     received_at: now,
                     content: MessageContent::Text(text),
@@ -1723,6 +1909,7 @@ impl Engine {
                 };
                 self.push_message(msg.clone());
                 out.events.push(Event::Message(msg));
+                self.group_receipt(&token, id, now, out);
             }
             GroupBody::Attachment {
                 id,
@@ -1734,7 +1921,7 @@ impl Engine {
                 if !self.has_message(&conversation, &hex(&id)) {
                     self.receive_attachment(
                         conversation,
-                        Some(token),
+                        Some(token.clone()),
                         id,
                         sent_at,
                         manifest,
@@ -1743,6 +1930,7 @@ impl Engine {
                         now,
                         out,
                     );
+                    self.group_receipt(&token, id, now, out);
                 }
             }
             GroupBody::SetTimer { id, secs } => {
@@ -1883,6 +2071,7 @@ impl Engine {
                     sessions: c.sessions.iter().map(Session::pickle).collect(),
                     confirmed: c.confirmed,
                     added_at: c.added_at,
+                    verified: c.verified,
                 })
                 .collect(),
             groups: self
@@ -1918,6 +2107,7 @@ impl Engine {
             orphan_chunks: self.orphan_chunks.clone(),
             pending: self.pending.clone(),
             settings: self.settings,
+            outbox: self.outbox.clone(),
         };
         Zeroizing::new(serde_json::to_vec(&state).expect("state serialises"))
     }
@@ -1943,6 +2133,7 @@ impl Engine {
                     confirmed: c.confirmed,
                     added_at: c.added_at,
                     presence: None,
+                    verified: c.verified,
                 },
             );
         }
@@ -1968,6 +2159,7 @@ impl Engine {
         }
         engine.messages = state.messages;
         engine.timers = state.timers;
+        engine.outbox = state.outbox;
         for a in state.assemblies {
             engine.assemblies.insert(
                 a.assembler.manifest.id,
@@ -2034,6 +2226,8 @@ struct EngineState {
     orphan_chunks: Vec<EncryptedChunk>,
     pending: Vec<Pending>,
     settings: Settings,
+    #[serde(default)]
+    outbox: Vec<Outgoing>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -2044,6 +2238,8 @@ struct ContactStore {
     sessions: Vec<SessionPickle>,
     confirmed: bool,
     added_at: u64,
+    #[serde(default)]
+    verified: bool,
 }
 
 #[derive(Serialize, Deserialize)]

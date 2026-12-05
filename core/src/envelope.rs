@@ -43,12 +43,13 @@ const PAD_BUCKETS: [usize; 6] = [256, 1024, 4096, 16 * 1024, 32 * 1024, 64 * 102
 pub const MAX_INNER_LEN: usize = 64 * 1024 - 4;
 pub const MAX_BODY_LEN: usize = 1 + ENCAPPED_LEN + 64 * 1024 + AEAD_TAG_LEN;
 
-/// How long relays keep a packet by default.
-pub const DEFAULT_TTL_SECS: u64 = 3 * 24 * 3600;
+/// How long relays keep a packet by default. (The sender's own device keeps
+/// its messages longer: until they are delivered, see `Router::set_pinned`.)
+pub const DEFAULT_TTL_SECS: u64 = 30 * 24 * 3600;
 /// Relays refuse packets that claim to live longer than this.
-pub const MAX_TTL_SECS: u64 = 7 * 24 * 3600;
+pub const MAX_TTL_SECS: u64 = 30 * 24 * 3600;
 /// How many device-to-device hops a packet may take.
-pub const DEFAULT_HOPS: u8 = 24;
+pub const DEFAULT_HOPS: u8 = 64;
 
 const POW_CONTEXT: &[u8] = b"PipPop/pow/v1";
 

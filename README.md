@@ -112,6 +112,39 @@ Kurtarma kelimelerini bilen herkes senin yerine geçebilir. Fotoğrafını
 Kişilerin seni hâlâ ekli görür ama mesajları sana ulaşmaz. Yedeğin veya
 kurtarma kelimelerin varsa geri dönebilirsin.
 
+### Parola ve kilit
+
+- **Güçlü parola zorunlu:** En az 12 karakter ve tahmin edilmesi zor olmalı
+  (zxcvbn ile ölçülür, altında zayıf/orta/güçlü çubuğu). Hesap, yedek ve
+  panik parolası için geçerli. Birbiriyle ilgisiz birkaç kelime en kolay
+  yoldur: `mavi kedi bulut çay`.
+- **Yanlış parolada bekleme:** 3 yanlışta 5 dakika, 6'da 30 dakika, 9'da 2
+  saat, 12 ve sonrasında her yanlışta 24 saat. Bu yalnızca uygulamanın kendi
+  kilit ekranını korur; şifreli dosyaları kopyalayıp başka yerde deneyen
+  birine karşı tek koruma güçlü parola ve Argon2'nin her denemeyi
+  yavaşlatmasıdır.
+- **X yanlış parolada her şeyi sil** (Ayarlar → Kilit; varsayılan kapalı;
+  5 / 10 / 20). Geri dönüşü yoktur.
+- **Otomatik kilit** (varsayılan 5 dakika; 15 dk, 1 saat, kapalı). Bu bir
+  *ekran kilidi*dir: anahtarlar bellekte kalır, mesajlar arka planda gelmeye
+  ve başkalarının mesajları taşınmaya devam eder, ama pencere hiçbir şey
+  göstermez ve parola girilmeden komut kabul etmez. 🔒 **Kilitle** ise tam
+  kilittir: ağ durur, anahtarlar bellekten silinir.
+- **Ekran görüntüsü / kaydı / paylaşımı engeli:** Windows'ta
+  `WDA_EXCLUDEFROMCAPTURE`, macOS'ta `NSWindowSharingNone`. Çoğu araçta pencere
+  siyah/boş görünür, ama macOS 15 ve sonrasındaki bazı kayıt araçları bunu
+  yok sayabilir; telefonla ekran fotoğrafını hiçbir şey engelleyemez.
+- **Arka planda gizle** (isteğe bağlı): Başka pencereye geçince içerik
+  bulanıklaşır.
+
+### Kişi doğrulama
+
+Kişinin token'ını yüz yüze karşılaştırınca sohbet menüsünden **"doğrulandı"**
+olarak işaretle (listede ✓). Token anahtarların parmak izi olduğu için, bir
+kişinin anahtarı değişirse (ör. yeniden kurulum, kelimesiz yeni hesap) aynı
+kişi olarak değil, **yeni ve doğrulanmamış bir kişi isteği** olarak gelir;
+istekte bunun için uyarı gösterilir.
+
 Tek bilgisayarda iki profil denemek için (geliştiriciler):
 `PIPPOP_PROFILE=ikinci ./PipPop`
 
@@ -129,6 +162,9 @@ Tek bilgisayarda iki profil denemek için (geliştiriciler):
 | Durum (Çevrimiçi / Meşgul / Görünmez) | ✅ |
 | Şifreli yedek, 24 kurtarma kelimesi | ✅ |
 | Her şeyi sil, panik parolası | ✅ |
+| Güçlü parola, yanlış parolada bekleme/silme, otomatik kilit | ✅ |
+| Ekran kaydı engeli, arka planda bulanıklaştırma, kişi doğrulama | ✅ |
+| Teslim garantisi (onay gelene kadar tekrar sunma) | ✅ |
 | Birden fazla cihaz (aynı hesap) | ⏳ ileride |
 | Bluetooth LE mesh | ⏳ (mobil ile birlikte) |
 | Android, ardından iOS | ⏳ |
@@ -212,8 +248,15 @@ mesajlaşma uygulaması için geçerlidir.
 ## Mesh nasıl çalışır?
 
 İki cihaz karşılaştığında: **Have** ("bende bunlar var") → **Want** ("şunlar
-bende yok") → **Packet**. Paketler süresi dolana kadar (varsayılan 3 gün, en
-fazla 7 gün, en fazla 24 sıçrama) taşınır. Simülasyon testinde 40 cihaz bir
+bende yok") → **Packet**. Taşıyıcılar paketleri 30 gün boyunca (en fazla 64
+sıçrama) taşır. **Gönderen** ise kendi mesajını karşı taraftan ✓ gelene
+kadar süresiz saklar: süresi dolmadan yeniler ve her karşılaşmada yeniden
+sunar. Aynı mesajın yeni kopyası aynı kimliği taşıdığı için alıcıda iki kez
+görünmez; zaten almışsa onayı tekrar gönderir. Grupta mesaj, her üye onay
+verince "iletildi" olur.
+
+> **Uyumluluk:** 0.2.0'dan itibaren paketler 30 gün yaşar. 0.1.x sürümleri 7
+> günden eski paketleri reddeder; herkesin 0.2.0'a güncellemesi gerekir. Simülasyon testinde 40 cihaz bir
 parkta dolaşıyor; birbirine hiç yaklaşmayan iki kişi arasında mesaj iletilip
 teslim bildirimi geri dönüyor, aradaki cihazlar hiçbir paketi açamıyor.
 

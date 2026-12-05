@@ -139,3 +139,18 @@ input:focus, textarea:focus { border-color: var(--brand); }
 .words span { background: var(--bg); border-radius: 8px; padding: 6px 8px; }
 .words span b { color: var(--muted); font-weight: 400; margin-right: 4px; }
 .section { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
+.meter { display: grid; gap: 4px; }
+.meter .bar { height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.meter .bar span { display: block; height: 100%; width: 0; transition: width .2s; }
+.meter .bar span.s0, .meter .bar span.s1 { background: var(--danger); }
+.meter .bar span.s2 { background: #e0a100; }
+.meter .bar span.s3, .meter .bar span.s4 { background: #22c55e; }
+.meter .hint { font-size: 12px; }
+.verified { color: var(--brand-2); font-size: 12px; font-weight: 600; }
+.unverified { color: #b26b00; font-size: 12px; }
+.about p { margin: 0; }
+.about ul { margin: 0; padding-left: 20px; }
+.about h4 { margin: 6px 0 0; }
+body.blurred #main, body.blurred #modal { filter: blur(18px); }
+label.field { display: grid; gap: 4px; }
+.about { display: grid; gap: 10px; }

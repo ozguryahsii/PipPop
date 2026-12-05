@@ -14,16 +14,18 @@
       <img src="logo.svg" alt="" class="lock-logo" />
       <h1>PipPop</h1>
       <p class="tagline">Secure Messenger</p>
+      <p id="screen-lock-note" class="hint hidden">Kullanılmadığı için kilitlendi. Mesajlar arka planda gelmeye devam ediyor.</p>
       <form id="create-form" class="hidden">
         <p class="hint">Hiçbir bilgi istemiyoruz. Hesabın sadece bu cihazda, şifreli olarak tutulur.</p>
-        <input id="create-pass" type="password" placeholder="Parola (en az 8 karakter)" autocomplete="new-password" />
+        <input id="create-pass" type="password" placeholder="Parola (en az 12 karakter)" autocomplete="new-password" />
+        <div id="create-meter"></div>
         <input id="create-pass2" type="password" placeholder="Parolayı tekrar yaz" autocomplete="new-password" />
         <p class="warn">Parolanı unutursan hesabın kurtarılamaz. Bunu bilen bir sunucu yok.</p>
         <button type="submit" class="primary">Hesap oluştur</button>
       </form>
       <form id="unlock-form" class="hidden">
         <input id="unlock-pass" type="password" placeholder="Parola" autocomplete="current-password" />
-        <button type="submit" class="primary">Kilidi aç</button>
+        <button id="unlock-btn" type="submit" class="primary">Kilidi aç</button>
       </form>
       <p id="lock-error" class="error"></p>
       <p id="lock-busy" class="hint hidden">Anahtarlar hazırlanıyor…</p>

@@ -11,7 +11,7 @@ Bir açık bulursanız lütfen herkese açık issue açmayın. GitHub'daki
 |---|---|
 | Bağımsız (üçüncü taraf) denetim | **Yapılmadı.** |
 | İç inceleme | Yapıldı (Aralık 2026). Bulgular aşağıda. |
-| Otomatik testler | Her gönderimde Windows/macOS/Linux'ta 54 test + mesh simülasyonu. |
+| Otomatik testler | Her gönderimde Windows/macOS/Linux'ta 60 test + mesh simülasyonu. |
 
 Bir yazılımın kendi geliştiricisinin incelemesi bağımsız denetim yerine
 geçmez. Gerçek denetim için önerilen yol:
@@ -39,9 +39,27 @@ Denetimde öncelik sırası: `core/src/envelope.rs`, `core/src/engine.rs`
   (ML-KEM-768 + X25519) ile mühürlenir. Kaydedilen trafiği çözmek için hem
   X25519 hem ML-KEM'in kırılması gerekir.
 - **Cihaz çalınması (kilitliyken):** Tüm veriler Argon2id ile korunan şifreli
-  kasada. Güçlü bir parola şart.
+  kasada. Güçlü parola zorunlu (en az 12 karakter, zxcvbn puanı ≥ 3).
+- **Kilit ekranında tahmin:** Yanlış parolalarda artan bekleme (3→5 dk,
+  6→30 dk, 9→2 sa, 12+→24 sa; saat geri alınarak kısaltılamaz) ve isteğe
+  bağlı X yanlışta silme. *Sınır:* Sayaç düz bir dosyadadır
+  (`attempts.json`); dosyaları kopyalayıp başka yerde deneyen birini
+  durdurmaz. Ona karşı koruma güçlü parola + Argon2'dir.
+- **Başında kimse yokken açık bırakılan cihaz:** Otomatik ekran kilidi
+  (varsayılan 5 dk). Ekran kilidinde anahtarlar bellekte kalır (mesaj alımı
+  ve taşıma sürsün diye); bellek dökümü alabilen birine karşı tam kilit
+  (🔒) kullanılmalı.
+- **Ekran kaydı/paylaşımı:** Pencere içerik korumalı (Windows
+  `WDA_EXCLUDEFROMCAPTURE`, macOS `NSWindowSharingNone`). macOS 15+ bazı
+  ScreenCaptureKit araçları bunu yok sayabilir; Windows ve macOS'ta CI dışında
+  elle doğrulanmadı.
 - **Sahte kişi:** Token, anahtarların 120 bitlik parmak izidir. Yüz yüze
-  karşılaştırılırsa araya girme (MITM) anlaşılır.
+  karşılaştırılırsa araya girme (MITM) anlaşılır; kişi "doğrulandı" olarak
+  işaretlenir. Anahtarı değişen kişi aynı token'la gelemez, yeni ve
+  doğrulanmamış bir istek olarak (uyarıyla) görünür.
+- **Mesaj kaybı:** Gönderen, onay gelene kadar paketleri saklar ve yeniler
+  (sabitlenmiş paketler taşıyıcı sınırlarından muaf). Taşıyıcılar 30 gün,
+  en fazla 64 sıçrama.
 - **Spam / ağı doldurma:** İş kanıtı, bağlantı başına hız sınırı, depo payı,
   bağlantı sayısı sınırı.
 - **Yedek dosyası:** Kasa ile aynı şifreleme (Argon2id + XChaCha20-Poly1305),
@@ -111,3 +129,5 @@ Denetimde öncelik sırası: `core/src/envelope.rs`, `core/src/engine.rs`
 | 11 | Yedekten dönen cihaz eski Olm/Megolm oturumunu sürdürürse mesaj anahtarı tekrar kullanılabilirdi | Tasarımla önlendi: geri yüklemede her kişiyle yeni oturum, her grupta yeni anahtar; kişiler bunu otomatik uygular (test edildi) |
 | 12 | Panik parolası, hesap parolasından daha hızlı/yavaş yanıt verirse varlığı anlaşılırdı | Önlendi: iki Argon2 kontrolü her zaman paralel çalışır, koruma dosyası her zaman var |
 | 13 | Durum yanıtlarının iki cihaz arasında sonsuz döngüye girmesi | Önlendi: her taraf ilk duyduğu duruma yalnızca bir kez yanıt verir (test edildi) |
+| 14 | Kişi isteğiyle gelen ilk mesaj, kabulden sonra onaylanmadığı için gönderende sonsuza dek bekliyordu | Düzeltildi: kabul edince önceki mesajlar için onay gider (test edildi) |
+| 15 | Kilit ekranında sınırsız parola denemesi | Düzeltildi: artan bekleme süreleri; panik ve hesap parolası aynı sayaçtan geçer |

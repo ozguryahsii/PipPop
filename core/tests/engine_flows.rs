@@ -55,7 +55,8 @@ fn one_sided_card_share_then_reply_with_receipts() {
         "no receipts to strangers until accepted"
     );
 
-    bob.accept_contact(&alice_t).unwrap();
+    let receipts = bob.accept_contact(&alice_t, T0).unwrap();
+    deliver(&mut alice, &receipts, T0);
     let (_, packets) = bob.send_text(&alice_t, "Selam Alice", T0 + 2).unwrap();
     let (events, receipts) = deliver(&mut alice, &packets, T0 + 3);
     assert_eq!(texts(&events), ["Selam Alice"]);
@@ -521,7 +522,8 @@ fn friends() -> (Engine, Engine, Token, Token) {
     let (_, p) = a.send_text(&bt, "selam", T0).unwrap();
     deliver(&mut b, &p, T0);
     let at = a.my_token();
-    b.accept_contact(&at).unwrap();
+    let receipts = b.accept_contact(&at, T0).unwrap();
+    deliver(&mut a, &receipts, T0);
     let (_, p) = b.send_text(&at, "selam sana da", T0).unwrap();
     deliver(&mut a, &p, T0);
     (a, b, at, bt)
@@ -675,4 +677,103 @@ fn presence_dots_and_invisible_mode() {
     deliver(&mut alice, &stranger.presence_packets(T0 + 1), T0 + 1);
     assert_eq!(presence_of(&alice, &st, T0 + 2), Presence::Offline);
     let _ = bt;
+}
+
+#[test]
+fn messages_are_kept_until_the_recipient_confirms_them() {
+    let (mut alice, mut bob, _at, bt) = friends();
+    assert!(
+        alice.undelivered_packets().is_empty(),
+        "both hellos confirmed"
+    );
+
+    let (msg, p) = alice.send_text(&bt, "kayıp olmasın", T0 + 10).unwrap();
+    let ids: Vec<_> = p.iter().map(|p| p.id).collect();
+    assert_eq!(alice.undelivered_packets().len(), 1);
+    assert!(alice.undelivered_packets().contains(&ids[0]));
+
+    // Bob's receipt is lost on the way. The packet is renewed later: same
+    // id, fresh lifetime. Bob confirms the renewed copy again.
+    let (_, receipt) = deliver(&mut bob, &p, T0 + 20);
+    assert_eq!(receipt.len(), 1);
+    let renewed = Packet::new(p[0].body.clone(), T0 + 25 * 24 * 3600, 30 * 24 * 3600);
+    assert_eq!(renewed.id, p[0].id);
+    let (events, receipt_again) = deliver(&mut bob, &[renewed], T0 + 25 * 24 * 3600);
+    assert!(texts(&events).is_empty(), "not shown twice");
+    assert_eq!(receipt_again.len(), 1);
+
+    let (events, _) = deliver(&mut alice, &receipt_again, T0 + 25 * 24 * 3600);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Delivered { ids, .. } if ids == &vec![msg.id.clone()]))
+    );
+    assert!(alice.undelivered_packets().is_empty());
+
+    // Deleting an unconfirmed message stops carrying it.
+    bob.settings.send_receipts = false;
+    let (msg, p) = alice.send_text(&bt, "silinecek", T0 + 30).unwrap();
+    deliver(&mut bob, &p, T0 + 30);
+    assert_eq!(alice.undelivered_packets().len(), 1);
+    alice
+        .delete_message(&Conversation::Direct(bt.clone()), &msg.id)
+        .unwrap();
+    assert!(alice.undelivered_packets().is_empty());
+
+    // The outbox survives a restart.
+    let (_, _) = alice.send_text(&bt, "kalıcı", T0 + 40).unwrap();
+    let back = Engine::import_state(&alice.export_state()).unwrap();
+    assert_eq!(back.undelivered_packets(), alice.undelivered_packets());
+}
+
+#[test]
+fn group_messages_are_confirmed_by_every_member() {
+    let (mut alice, mut bob, _at, bt) = friends();
+    let mut carol = Engine::new();
+    let ct = alice.add_contact(&carol.my_card(), "C", T0).unwrap();
+    let (info, invites) = alice.create_group("Ekip", &[bt.clone(), ct], T0).unwrap();
+    let gid = group_id(&info);
+    deliver(&mut bob, &invites, T0);
+    deliver(&mut carol, &invites, T0);
+
+    let (msg, p) = alice.send_group_text(&gid, "herkese", T0 + 5).unwrap();
+    // Two key shares and two copies of the message, all kept.
+    assert_eq!(alice.undelivered_packets().len(), p.len());
+
+    let (_, from_bob) = deliver(&mut bob, &p, T0 + 6);
+    let (events, _) = deliver(&mut alice, &from_bob, T0 + 7);
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Delivered { .. })),
+        "Carol has not confirmed yet"
+    );
+    assert!(!alice.undelivered_packets().is_empty());
+
+    let (_, from_carol) = deliver(&mut carol, &p, T0 + 8);
+    assert!(
+        !from_carol.is_empty(),
+        "group members confirm group messages"
+    );
+    let (events, _) = deliver(&mut alice, &from_carol, T0 + 9);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Delivered { ids, .. } if ids == &vec![msg.id.clone()]))
+    );
+    assert!(alice.undelivered_packets().is_empty());
+}
+
+#[test]
+fn verified_mark_is_kept() {
+    let (mut alice, _bob, _at, bt) = friends();
+    let is_verified = |e: &Engine| {
+        e.contacts(T0)
+            .iter()
+            .find(|c| c.token == bt)
+            .unwrap()
+            .verified
+    };
+    assert!(!is_verified(&alice));
+    alice.set_verified(&bt, true).unwrap();
+    let back = Engine::import_state(&alice.export_state()).unwrap();
+    assert!(is_verified(&back));
 }

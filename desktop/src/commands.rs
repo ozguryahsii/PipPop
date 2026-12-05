@@ -42,6 +42,9 @@ async fn with_node<T>(
 ) -> R<T> {
     let mut sends = Vec::new();
     let result = {
+        if shared.is_screen_locked() {
+            return Err("Uygulama kilitli.".into());
+        }
         let mut guard = shared.node.lock().await;
         let node = guard.as_mut().ok_or("Uygulama kilitli.")?;
         let r = f(shared, node, &mut sends);
@@ -60,14 +63,23 @@ pub struct Status {
     presence: Option<MyPresence>,
     net: NetStatus,
     config: Config,
+    /// Locked by the idle timer: the network keeps running.
+    screen_locked: bool,
+    /// Seconds before the next password may be tried.
+    wait_secs: u64,
+    version: String,
 }
 
 #[tauri::command]
 pub async fn status(state: S<'_>) -> R<Status> {
     let guard = state.node.lock().await;
+    let screen_locked = state.is_screen_locked();
     Ok(Status {
         has_account: state.has_account(),
-        unlocked: guard.is_some(),
+        unlocked: guard.is_some() && !screen_locked,
+        screen_locked: guard.is_some() && screen_locked,
+        wait_secs: state.wait_secs(),
+        version: env!("CARGO_PKG_VERSION").into(),
         token: guard.as_ref().map(|n| n.engine.my_token().to_string()),
         presence: guard.as_ref().map(|n| n.engine.settings.presence),
         net: state.status.lock().unwrap().clone(),
@@ -77,9 +89,7 @@ pub async fn status(state: S<'_>) -> R<Status> {
 
 #[tauri::command]
 pub async fn create_account(state: S<'_>, passphrase: String) -> R<()> {
-    if passphrase.chars().count() < 8 {
-        return Err("Parola en az 8 karakter olmalı.".into());
-    }
+    require_strong(&passphrase)?;
     state.create_account(&passphrase).await?;
     crate::start_network(state.inner().clone());
     Ok(())
@@ -87,8 +97,42 @@ pub async fn create_account(state: S<'_>, passphrase: String) -> R<()> {
 
 #[tauri::command]
 pub async fn unlock(state: S<'_>, passphrase: String) -> R<()> {
-    state.unlock(&passphrase).await?;
-    crate::start_network(state.inner().clone());
+    if state.unlock(&passphrase).await? {
+        crate::start_network(state.inner().clone());
+    }
+    Ok(())
+}
+
+/// How strong a new password is (for the bar under password fields).
+#[tauri::command]
+pub fn password_strength(password: String) -> crate::security::Strength {
+    crate::security::strength(&password)
+}
+
+/// The window was used: restarts the idle timer of the automatic lock.
+#[tauri::command]
+pub fn touch(state: S<'_>) {
+    if !state.is_screen_locked() {
+        state.touch();
+    }
+}
+
+#[tauri::command]
+pub async fn set_security(state: S<'_>, auto_lock_mins: u32, wipe_after: u32, blur: bool) -> R<()> {
+    if state.is_screen_locked() {
+        return Err("Uygulama kilitli.".into());
+    }
+    if !matches!(auto_lock_mins, 0 | 5 | 15 | 60) || !matches!(wipe_after, 0 | 5 | 10 | 20) {
+        return Err("Geçersiz ayar.".into());
+    }
+    {
+        let mut c = state.config.lock().unwrap();
+        c.auto_lock_mins = auto_lock_mins;
+        c.wipe_after = wipe_after;
+        c.blur = blur;
+    }
+    state.touch();
+    state.save_config();
     Ok(())
 }
 
@@ -166,10 +210,16 @@ pub async fn contact_action(
     nickname: Option<String>,
 ) -> R<()> {
     let t = token(&token_str);
-    let removed = with_node(&state, |_, node, _| {
+    let removed = with_node(&state, |_, node, sends| {
         let e = &mut node.engine;
         match action.as_str() {
-            "accept" => e.accept_contact(&t).map_err(tr)?,
+            "accept" => {
+                // Confirms the messages they sent with the request.
+                let packets = e.accept_contact(&t, unix_now()).map_err(tr)?;
+                Shared::originate(node, packets, sends);
+            }
+            "verify" => e.set_verified(&t, true).map_err(tr)?,
+            "unverify" => e.set_verified(&t, false).map_err(tr)?,
             "block" => e.block_contact(&t).map_err(tr)?,
             "rename" => e
                 .rename_contact(&t, nickname.as_deref().unwrap_or(""))
@@ -440,12 +490,8 @@ pub async fn set_presence(state: S<'_>, presence: MyPresence) -> R<()> {
     Ok(())
 }
 
-fn check_new_password(p: &str) -> R<()> {
-    if p.chars().count() < 8 {
-        return Err("Parola en az 8 karakter olmalı.".into());
-    }
-    Ok(())
-}
+use crate::security::require_strong as check_new_password;
+use crate::security::require_strong;
 
 /// Write an encrypted backup of the whole account to `dest`.
 #[tauri::command]
@@ -457,6 +503,9 @@ pub async fn export_backup(
 ) -> R<()> {
     check_new_password(&backup_password)?;
     // Argon2 runs inside; fine to hold the node briefly while saving.
+    if state.is_screen_locked() {
+        return Err("Uygulama kilitli.".into());
+    }
     let blob = {
         let guard = state.node.lock().await;
         let node = guard.as_ref().ok_or("Uygulama kilitli.")?;

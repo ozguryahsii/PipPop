@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::envelope::{Packet, PacketId};
+use crate::envelope::{DEFAULT_TTL_SECS, Packet, PacketId};
 use crate::error::{Error, Result};
 
 /// A transport-local handle for a currently connected neighbour. It is not an
@@ -31,6 +31,8 @@ use crate::error::{Error, Result};
 pub type PeerId = u64;
 
 const MAX_IDS_PER_MESSAGE: usize = 1024;
+/// Our own undelivered packets are renewed this long before they expire.
+const RENEW_BEFORE_SECS: u64 = 3 * 24 * 3600;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MeshMessage {
@@ -126,6 +128,9 @@ pub struct Router {
     /// are not downloaded again.
     seen: HashMap<PacketId, u64>,
     peers: HashMap<PeerId, PeerState>,
+    /// Our own packets whose recipient has not confirmed them yet: never
+    /// evicted, and renewed instead of expiring.
+    pinned: HashSet<PacketId>,
 }
 
 impl Router {
@@ -136,6 +141,7 @@ impl Router {
             store_bytes: 0,
             seen: HashMap::new(),
             peers: HashMap::new(),
+            pinned: HashSet::new(),
         }
     }
 
@@ -160,9 +166,43 @@ impl Router {
         self.store.values().cloned().collect()
     }
 
+    /// Which of the stored packets are our own, still undelivered messages
+    /// (see `Engine::undelivered_packets`). Call before
+    /// [`Router::import_packets`] and whenever it changes.
+    pub fn set_pinned(&mut self, ids: HashSet<PacketId>) {
+        self.pinned = ids;
+    }
+
+    /// Give our undelivered packets a fresh lifetime shortly before they
+    /// would expire, so relays keep accepting them. The packet id stays the
+    /// same (it is derived from the encrypted body), so devices that already
+    /// have it do not take it again. Returns how many were renewed.
+    pub fn renew_pinned(&mut self, now: u64) -> usize {
+        let due: Vec<PacketId> = self
+            .store
+            .values()
+            .filter(|p| self.pinned.contains(&p.id) && p.expires_at <= now + RENEW_BEFORE_SECS)
+            .map(|p| p.id)
+            .collect();
+        for id in &due {
+            let old = self.store.get(id).expect("listed above");
+            let fresh = Packet::new(old.body.clone(), now, DEFAULT_TTL_SECS);
+            self.seen.insert(fresh.id, fresh.expires_at);
+            self.store.insert(fresh.id, fresh);
+        }
+        due.len()
+    }
+
     /// Restore packets saved by [`Router::export_packets`].
     pub fn import_packets(&mut self, packets: Vec<Packet>, now: u64) {
         for p in packets {
+            // The app may have been closed for longer than a packet lives;
+            // our own undelivered ones come back to life.
+            let p = if self.pinned.contains(&p.id) && !p.is_acceptable(now) {
+                Packet::new(p.body, now, DEFAULT_TTL_SECS)
+            } else {
+                p
+            };
             if p.is_acceptable(now) && !self.seen.contains_key(&p.id) {
                 self.seen.insert(p.id, p.expires_at);
                 self.insert(p);
@@ -309,8 +349,12 @@ impl Router {
         if self.store_bytes <= self.config.max_store_bytes {
             return;
         }
-        let mut by_expiry: Vec<(u64, PacketId)> =
-            self.store.values().map(|p| (p.expires_at, p.id)).collect();
+        let mut by_expiry: Vec<(u64, PacketId)> = self
+            .store
+            .values()
+            .filter(|p| !self.pinned.contains(&p.id))
+            .map(|p| (p.expires_at, p.id))
+            .collect();
         by_expiry.sort_unstable();
         for (_, id) in by_expiry {
             if self.store_bytes <= self.config.max_store_bytes {
@@ -327,7 +371,7 @@ impl Router {
         let expired: Vec<PacketId> = self
             .store
             .values()
-            .filter(|p| p.expires_at <= now)
+            .filter(|p| p.expires_at <= now && !self.pinned.contains(&p.id))
             .map(|p| p.id)
             .collect();
         for id in expired {
@@ -335,7 +379,9 @@ impl Router {
                 self.store_bytes -= p.body.len();
             }
         }
-        self.seen.retain(|_, exp| *exp > now);
+        let pinned = &self.pinned;
+        self.seen
+            .retain(|id, exp| *exp > now || pinned.contains(id));
         for state in self.peers.values_mut() {
             state.known.retain(|id| self.seen.contains_key(id));
         }
@@ -498,5 +544,41 @@ mod tests {
         r.expire(NOW + crate::envelope::MAX_TTL_SECS + 7200);
         assert_eq!(r.stored_packets(), 0);
         assert_eq!(r.stored_bytes(), 0);
+    }
+
+    #[test]
+    fn own_undelivered_packets_are_kept_and_renewed() {
+        let mut r = Router::new(RouterConfig::default());
+        let mine = packet();
+        let other = packet();
+        r.set_pinned([mine.id].into_iter().collect());
+        r.originate(mine.clone(), NOW);
+        r.originate(other.clone(), NOW);
+
+        // Shortly before expiry ours is renewed (same id, new lifetime).
+        let later = mine.expires_at - 3600;
+        assert_eq!(r.renew_pinned(later), 1);
+        let renewed = r
+            .export_packets()
+            .into_iter()
+            .find(|p| p.id == mine.id)
+            .unwrap();
+        assert!(renewed.expires_at > mine.expires_at);
+        assert!(renewed.is_acceptable(later));
+
+        // Past the original lifetime only the other one is gone.
+        r.expire(mine.expires_at + 1);
+        let left: Vec<PacketId> = r.export_packets().iter().map(|p| p.id).collect();
+        assert_eq!(left, vec![mine.id]);
+
+        // Closed for months: an expired own packet comes back on import.
+        let mut fresh = Router::new(RouterConfig::default());
+        fresh.set_pinned([mine.id].into_iter().collect());
+        let months = NOW + 200 * 24 * 3600;
+        fresh.import_packets(vec![mine.clone(), other], months);
+        let back = fresh.export_packets();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].id, mine.id);
+        assert!(back[0].is_acceptable(months));
     }
 }

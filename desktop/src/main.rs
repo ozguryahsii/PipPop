@@ -3,6 +3,7 @@
 
 mod commands;
 mod net;
+mod security;
 mod state;
 
 use std::sync::Arc;
@@ -114,6 +115,9 @@ fn main() {
             commands::set_panic_password,
             commands::clear_panic_password,
             commands::wipe_everything,
+            commands::password_strength,
+            commands::touch,
+            commands::set_security,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PipPop");

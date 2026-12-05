@@ -1,6 +1,6 @@
 [package]
 name = "pippop-desktop"
-version = "0.1.0"
+version = "0.2.0"
 description = "PipPop – Secure Messenger (desktop)"
 edition.workspace = true
 license.workspace = true
@@ -37,6 +37,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # Build xz/lzma (used by Tor directory compression) into the binary instead of
 # linking whatever liblzma the build machine has (crashed on macOS).
 liblzma = { version = "0.4", features = ["static"] }
+zxcvbn = "3"
 
 [features]
 # Passed by `tauri build`; enables the production build of the webview.
