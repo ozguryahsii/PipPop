@@ -88,7 +88,8 @@ jobs:
           # The shipped .dmg must contain the bridge helper next to the app.
           dmg=$(ls target/universal-apple-darwin/release/bundle/dmg/*.dmg)
           mnt=$(mktemp -d)
-          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
+          # The image shows the GPL licence agreement; accept it non-interactively.
+          yes | PAGER=cat hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" > /dev/null
           ls -la "$mnt/PipPop.app/Contents/MacOS/"
           lipo -info "$mnt/PipPop.app/Contents/MacOS/lyrebird"
           hdiutil detach "$mnt"
