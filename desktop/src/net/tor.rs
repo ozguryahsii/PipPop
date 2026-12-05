@@ -5,6 +5,7 @@
 //! onion address. Neither side learns the other's IP address, and our own
 //! "server" is just Tor's anonymous rendezvous – nothing else exists.
 
+use crate::i18n::t;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,12 +45,22 @@ pub fn parse_bridges(text: &str) -> Result<Vec<String>, String> {
         }
         let transport = line.split_whitespace().next().unwrap_or_default();
         if !PT_PROTOCOLS.contains(&transport) {
-            return Err(format!(
-                "Desteklenmeyen köprü türü: \"{transport}\". WebTunnel veya obfs4 köprüsü kullan."
-            ));
+            return Err(if crate::i18n::en() {
+                format!(
+                    "Unsupported bridge type: \"{transport}\". Use a WebTunnel or obfs4 bridge."
+                )
+            } else {
+                format!(
+                    "Desteklenmeyen köprü türü: \"{transport}\". WebTunnel veya obfs4 köprüsü kullan."
+                )
+            });
         }
-        line.parse::<BridgeConfigBuilder>()
-            .map_err(|e| format!("Köprü satırı okunamadı: {e}"))?;
+        line.parse::<BridgeConfigBuilder>().map_err(|e| {
+            format!(
+                "{}: {e}",
+                t("Köprü satırı okunamadı", "Couldn't read the bridge line")
+            )
+        })?;
         out.push(line.to_owned());
     }
     Ok(out)
@@ -77,8 +88,12 @@ fn config(shared: &Shared) -> Result<TorClientConfig, String> {
 
     let bridges = shared.config.lock().unwrap().bridges.clone();
     if !bridges.is_empty() {
-        let helper = lyrebird_path()
-            .ok_or_else(|| "Köprü yardımcı programı (lyrebird) bulunamadı".to_string())?;
+        let helper = lyrebird_path().ok_or_else(|| {
+            t(
+                "Köprü yardımcı programı (lyrebird) bulunamadı",
+                "Bridge helper (lyrebird) not found",
+            )
+        })?;
         for line in &bridges {
             let bridge: BridgeConfigBuilder = line.parse().map_err(|e| format!("{e}"))?;
             b.bridges().bridges().push(bridge);
@@ -132,7 +147,15 @@ async fn instance(shared: &Arc<Shared>) -> Result<Arc<TorInstance>, String> {
         existing
             .client
             .reconfigure(&cfg, arti_client::config::Reconfigure::AllOrNothing)
-            .map_err(|e| format!("Yeni Tor ayarı uygulanamadı, uygulamayı yeniden başlat ({e})"))?;
+            .map_err(|e| {
+                format!(
+                    "{} ({e})",
+                    t(
+                        "Yeni Tor ayarı uygulanamadı, uygulamayı yeniden başlat",
+                        "Couldn't apply the new Tor setting; restart the app"
+                    )
+                )
+            })?;
         return Ok(existing.clone());
     }
 
@@ -215,7 +238,13 @@ async fn instance(shared: &Arc<Shared>) -> Result<Arc<TorInstance>, String> {
         if let Err(e) = boot_client.bootstrap().await {
             boot_shared.set_tor_status(
                 "error",
-                format!("Tor ağına bağlanılamadı; uygulamayı yeniden başlat ({e})"),
+                format!(
+                    "{} ({e})",
+                    t(
+                        "Tor ağına bağlanılamadı; uygulamayı yeniden başlat",
+                        "Couldn't connect to Tor; restart the app"
+                    )
+                ),
             );
         }
     });
@@ -230,7 +259,7 @@ async fn instance(shared: &Arc<Shared>) -> Result<Arc<TorInstance>, String> {
 }
 
 pub async fn run(shared: Arc<Shared>, my_nonce: Nonce) {
-    shared.set_tor_status("starting", "Tor başlatılıyor");
+    shared.set_tor_status("starting", t("Tor başlatılıyor", "Starting Tor"));
     let tor = match instance(&shared).await {
         Ok(t) => t,
         Err(e) => return shared.set_tor_status("error", e),
@@ -251,9 +280,12 @@ pub async fn run(shared: Arc<Shared>, my_nonce: Nonce) {
 
     let via_bridge = !shared.config.lock().unwrap().bridges.is_empty();
     let label = if via_bridge {
-        "Tor ağına köprü üzerinden bağlanılıyor"
+        t(
+            "Tor ağına köprü üzerinden bağlanılıyor",
+            "Connecting to Tor through a bridge",
+        )
     } else {
-        "Tor ağına bağlanılıyor"
+        t("Tor ağına bağlanılıyor", "Connecting to Tor")
     };
     // Follow Arti's own progress reports until it can carry traffic.
     let mut events = tor.client.bootstrap_events();
@@ -263,26 +295,37 @@ pub async fn run(shared: Arc<Shared>, my_nonce: Nonce) {
         if progress.ready_for_traffic() {
             break;
         }
-        let mut detail = format!("{label} (%{:.0})", progress.as_frac() * 100.0);
+        let pct = progress.as_frac() * 100.0;
+        let mut detail = if crate::i18n::en() {
+            format!("{label} ({pct:.0}%)")
+        } else {
+            format!("{label} (%{pct:.0})")
+        };
         // Arti does not always notice a censored network (dropped packets
         // just look slow), so a long wait counts as "probably blocked" too.
         let blocked = progress.blocked().is_some() || started.elapsed() > SLOW_BOOTSTRAP;
         if blocked {
-            detail.push_str(if via_bridge {
-                " – köprüye ulaşılamıyor, Ayarlar'dan başka bir köprü dene"
+            detail.push_str(&if via_bridge {
+                t(
+                    " – köprüye ulaşılamıyor, Ayarlar'dan başka bir köprü dene",
+                    " – the bridge can't be reached; try another bridge in Settings",
+                )
             } else {
-                " – Tor bu ağda engelleniyor olabilir, Ayarlar'dan WebTunnel köprüsü ekle"
+                t(
+                    " – Tor bu ağda engelleniyor olabilir, Ayarlar'dan WebTunnel köprüsü ekle",
+                    " – Tor may be blocked on this network; add a WebTunnel bridge in Settings",
+                )
             });
         }
         shared.set_tor_status(if blocked { "blocked" } else { "bootstrapping" }, detail);
         // Wake on progress, or every 15 s to re-check the "slow" rule.
         let next = tokio::time::timeout(Duration::from_secs(15), events.next()).await;
         if let Ok(None) = next {
-            return shared.set_tor_status("error", "Tor durdu");
+            return shared.set_tor_status("error", t("Tor durdu", "Tor stopped"));
         }
     }
     *shared.tor_accepting.lock().unwrap() = Some(my_nonce);
-    shared.set_tor_status("ready", "Tor hazır");
+    shared.set_tor_status("ready", t("Tor hazır", "Tor ready"));
 
     // Outgoing: keep a link to every contact that has an onion address.
     dial_loop(shared, tor.client.clone(), onion, my_nonce).await;

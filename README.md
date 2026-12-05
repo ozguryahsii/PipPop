@@ -166,6 +166,7 @@ Tek bilgisayarda iki profil denemek için (geliştiriciler):
 | Ekran kaydı engeli, arka planda bulanıklaştırma, kişi doğrulama | ✅ |
 | Teslim garantisi (onay gelene kadar tekrar sunma) | ✅ |
 | Yeni arayüz, koyu / açık / sistem teması (varsayılan koyu) | ✅ |
+| Türkçe / İngilizce arayüz (Ayarlar → Görünüm; ilk açılışta bilgisayarın dili) | ✅ |
 | Birden fazla cihaz (aynı hesap) | ⏳ ileride |
 | Bluetooth LE mesh | ⏳ (mobil ile birlikte) |
 | Android, ardından iOS | ⏳ |
@@ -285,11 +286,12 @@ Ayrıntılı tehdit modeli: [SECURITY.md](SECURITY.md).
 
 Her sürüm git'te `vX.Y.Z` etiketiyle işaretlenir (`git tag`). Kurulum
 dosyalarının ve indirilen paketlerin adında sürüm yazar
-(ör. `PipPop-0.3.0-windows-msi` → `PipPop_0.3.0_x64_en-US.msi`). Uygulama
+(ör. `PipPop-0.4.0-windows-msi` → `PipPop_0.4.0_x64_en-US.msi`). Uygulama
 içinde sürüm, kilit ekranının altında ve Ayarlar → Hakkında'da görünür.
 
 | Sürüm | Öne çıkanlar |
 |---|---|
+| 0.4.0 | Türkçe / İngilizce dil seçeneği; durum (renkli nokta), yerel ağ ve Tor ana ekranda aramanın üstünde |
 | 0.3.0 | Yeni arayüz (koyu/açık tema, ayrı Ayarlar ekranı) |
 | 0.2.0 | Güçlü parola, yanlış parolada bekleme/silme, otomatik kilit, ekran kaydı engeli, kişi doğrulama, teslim garantisi |
 

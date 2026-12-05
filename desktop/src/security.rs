@@ -10,6 +10,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::{en, t};
+
 pub const MIN_LEN: usize = 12;
 const ATTEMPTS_FILE: &str = "attempts.json";
 
@@ -31,15 +33,22 @@ pub fn strength(password: &str) -> Strength {
     };
     let ok = len >= MIN_LEN && score >= 3;
     let hint = if len < MIN_LEN {
-        format!("En az {MIN_LEN} karakter olmalı ({len}/{MIN_LEN}).")
+        if en() {
+            format!("At least {MIN_LEN} characters ({len}/{MIN_LEN}).")
+        } else {
+            format!("En az {MIN_LEN} karakter olmalı ({len}/{MIN_LEN}).")
+        }
     } else if score < 3 {
-        "Tahmin edilmesi kolay. Birbiriyle ilgisiz birkaç kelime kullan \
-         (ör. \"mavi kedi bulut çay\")."
-            .into()
+        t(
+            "Tahmin edilmesi kolay. Birbiriyle ilgisiz birkaç kelime kullan \
+             (ör. \"mavi kedi bulut çay\").",
+            "Easy to guess. Use a few unrelated words \
+             (e.g. \"blue cat cloud tea\").",
+        )
     } else if score == 3 {
-        "Güçlü.".into()
+        t("Güçlü.", "Strong.")
     } else {
-        "Çok güçlü.".into()
+        t("Çok güçlü.", "Very strong.")
     };
     Strength { score, ok, hint }
 }
@@ -49,7 +58,14 @@ pub fn require_strong(password: &str) -> Result<(), String> {
     if s.ok {
         Ok(())
     } else {
-        Err(format!("Parola yeterince güçlü değil. {}", s.hint))
+        Err(format!(
+            "{} {}",
+            t(
+                "Parola yeterince güçlü değil.",
+                "The password isn't strong enough."
+            ),
+            s.hint
+        ))
     }
 }
 
@@ -107,14 +123,23 @@ impl Attempts {
 }
 
 pub fn wait_text(secs: u64) -> String {
-    let when = if secs >= 3600 {
-        let h = secs.div_ceil(3600);
-        format!("{h} saat")
+    let (n, hours) = if secs >= 3600 {
+        (secs.div_ceil(3600), true)
     } else {
-        let m = secs.div_ceil(60);
-        format!("{m} dakika")
+        (secs.div_ceil(60), false)
     };
-    format!("Çok fazla yanlış deneme. {when} sonra tekrar deneyebilirsin.")
+    if en() {
+        let unit = match (hours, n) {
+            (true, 1) => "hour",
+            (true, _) => "hours",
+            (false, 1) => "minute",
+            (false, _) => "minutes",
+        };
+        format!("Too many wrong passwords. Try again in {n} {unit}.")
+    } else {
+        let unit = if hours { "saat" } else { "dakika" };
+        format!("Çok fazla yanlış deneme. {n} {unit} sonra tekrar deneyebilirsin.")
+    }
 }
 
 #[cfg(test)]

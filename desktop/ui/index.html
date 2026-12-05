@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="fonts/fonts.css" />
   <link rel="stylesheet" href="style.css" />
   <script src="icons.js" defer></script>
+  <script src="i18n.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -17,22 +18,22 @@
       <h1 class="wordmark lock-word">PipPop</h1>
       <p id="lock-lead" class="lead"></p>
       <form id="create-form" class="hidden">
-        <input id="create-pass" type="password" placeholder="Parola (en az 12 karakter)" autocomplete="new-password" />
+        <input id="create-pass" type="password" placeholder="Parola (en az 12 karakter)" data-t-ph="Parola (en az 12 karakter)" autocomplete="new-password" />
         <div id="create-meter"></div>
-        <input id="create-pass2" type="password" placeholder="Parolayı tekrar yaz" autocomplete="new-password" />
-        <p class="warn">Parolanı unutursan hesabın geri getirilemez. Bunu bilen bir sunucu yok.</p>
-        <button type="submit" class="primary">Hesap oluştur</button>
+        <input id="create-pass2" type="password" placeholder="Parolayı tekrar yaz" data-t-ph="Parolayı tekrar yaz" autocomplete="new-password" />
+        <p class="warn" data-t="Parolanı unutursan hesabın geri getirilemez. Bunu bilen bir sunucu yok.">Parolanı unutursan hesabın geri getirilemez. Bunu bilen bir sunucu yok.</p>
+        <button type="submit" class="primary" data-t="Hesap oluştur">Hesap oluştur</button>
       </form>
       <form id="unlock-form" class="hidden">
-        <input id="unlock-pass" type="password" placeholder="Parola" autocomplete="current-password" />
-        <button id="unlock-btn" type="submit" class="primary">Kilidi aç</button>
+        <input id="unlock-pass" type="password" placeholder="Parola" data-t-ph="Parola" autocomplete="current-password" />
+        <button id="unlock-btn" type="submit" class="primary" data-t="Kilidi aç">Kilidi aç</button>
       </form>
       <p id="lock-error" class="error"></p>
-      <p id="lock-busy" class="muted small hidden">Anahtarlar hazırlanıyor…</p>
+      <p id="lock-busy" class="muted small hidden" data-t="Anahtarlar hazırlanıyor…">Anahtarlar hazırlanıyor…</p>
       <div id="restore-links" class="restore-links hidden">
-        <button id="restore-backup-btn" class="link">Yedekten geri yükle</button>
+        <button id="restore-backup-btn" class="link" data-t="Yedekten geri yükle">Yedekten geri yükle</button>
         <span class="muted">·</span>
-        <button id="restore-words-btn" class="link">Kelimelerle geri yükle</button>
+        <button id="restore-words-btn" class="link" data-t="Kelimelerle geri yükle">Kelimelerle geri yükle</button>
       </div>
     </div>
     <p id="lock-foot" class="lock-foot"></p>
@@ -45,31 +46,36 @@
         <img src="logo.svg" alt="" class="side-logo" />
         <div class="me">
           <span class="wordmark">PipPop</span>
-          <button id="me-token" class="link mono" title="Profilim ve kişi kartım"></button>
+          <button id="me-token" class="link mono" title="Profilim ve kişi kartım" data-t-title="Profilim ve kişi kartım"></button>
         </div>
-        <button id="add-contact-btn" class="icon" title="Kişi ekle"></button>
-        <button id="new-group-btn" class="icon" title="Yeni grup"></button>
-        <button id="settings-btn" class="icon" title="Ayarlar"></button>
+        <button id="add-contact-btn" class="icon" title="Kişi ekle" data-t-title="Kişi ekle"></button>
+        <button id="new-group-btn" class="icon" title="Yeni grup" data-t-title="Yeni grup"></button>
+        <button id="settings-btn" class="icon" title="Ayarlar" data-t-title="Ayarlar"></button>
       </header>
-      <label class="search"><span id="search-ic"></span><input id="search" type="search" placeholder="Ara" autocomplete="off" /></label>
+      <div class="status-bar">
+        <label id="presence-pill" class="presence-pill online" title="Kişilerin seni nasıl görür" data-t-title="Kişilerin seni nasıl görür">
+          <i class="pdot"></i>
+          <select id="my-presence">
+            <option value="online" data-t="Çevrimiçi">Çevrimiçi</option>
+            <option value="busy" data-t="Meşgul">Meşgul</option>
+            <option value="invisible" data-t="Görünmez">Görünmez</option>
+          </select>
+        </label>
+        <div class="nets">
+          <span id="net-lan" class="net"><i></i><span></span></span>
+          <span id="net-tor" class="net"><i></i><span></span></span>
+        </div>
+      </div>
+      <label class="search"><span id="search-ic"></span><input id="search" type="search" placeholder="Ara" data-t-ph="Ara" autocomplete="off" /></label>
       <div id="requests"></div>
       <ul id="conv-list"></ul>
-      <footer class="side-foot">
-        <select id="my-presence" class="presence-select" title="Kişilerin seni nasıl görür">
-          <option value="online">Çevrimiçi</option>
-          <option value="busy">Meşgul</option>
-          <option value="invisible">Görünmez</option>
-        </select>
-        <span id="net-lan" class="net"><i></i><span>Yerel ağ · 0</span></span>
-        <span id="net-tor" class="net"><i></i><span>Tor · kapalı</span></span>
-      </footer>
     </aside>
 
     <main id="chat">
       <div id="empty" class="empty">
         <img src="logo.svg" alt="" />
-        <h2 class="serif">Mesajların cihazdan cihaza zıplar</h2>
-        <p>Bir kişi eklemek için arkadaşının kişi kartını yapıştır,<br />ya da kendi kartını onunla paylaş.</p>
+        <h2 class="serif" data-t="Mesajların cihazdan cihaza zıplar">Mesajların cihazdan cihaza zıplar</h2>
+        <p><span data-t="Bir kişi eklemek için arkadaşının kişi kartını yapıştır,">Bir kişi eklemek için arkadaşının kişi kartını yapıştır,</span><br /><span data-t="ya da kendi kartını onunla paylaş.">ya da kendi kartını onunla paylaş.</span></p>
       </div>
       <div id="chat-view" class="hidden">
         <header class="chat-head">
@@ -78,26 +84,26 @@
             <h2><span id="chat-name"></span><span id="chat-badge"></span></h2>
             <span id="chat-sub" class="sub"></span>
           </div>
-          <label class="chip" title="Kaybolan mesajlar">
+          <label class="chip" title="Kaybolan mesajlar" data-t-title="Kaybolan mesajlar">
             <span id="timer-ic"></span>
             <select id="timer-select">
-              <option value="0">Kapalı</option>
-              <option value="30">30 saniye</option>
-              <option value="300">5 dakika</option>
-              <option value="3600">1 saat</option>
-              <option value="28800">8 saat</option>
-              <option value="86400">1 gün</option>
-              <option value="604800">1 hafta</option>
-              <option value="2419200">4 hafta</option>
+              <option value="0" data-t="Kapalı">Kapalı</option>
+              <option value="30" data-t="30 saniye">30 saniye</option>
+              <option value="300" data-t="5 dakika">5 dakika</option>
+              <option value="3600" data-t="1 saat">1 saat</option>
+              <option value="28800" data-t="8 saat">8 saat</option>
+              <option value="86400" data-t="1 gün">1 gün</option>
+              <option value="604800" data-t="1 hafta">1 hafta</option>
+              <option value="2419200" data-t="4 hafta">4 hafta</option>
             </select>
           </label>
-          <button id="chat-menu-btn" class="icon" title="Seçenekler"></button>
+          <button id="chat-menu-btn" class="icon" title="Seçenekler" data-t-title="Seçenekler"></button>
         </header>
         <div id="messages"></div>
         <form id="composer">
-          <button type="button" id="attach-btn" class="icon" title="Fotoğraf veya dosya gönder"></button>
-          <textarea id="text" rows="1" placeholder="Mesaj yaz"></textarea>
-          <button type="submit" id="send-btn" class="primary">Gönder</button>
+          <button type="button" id="attach-btn" class="icon" title="Fotoğraf veya dosya gönder" data-t-title="Fotoğraf veya dosya gönder"></button>
+          <textarea id="text" rows="1" placeholder="Mesaj yaz" data-t-ph="Mesaj yaz"></textarea>
+          <button type="submit" id="send-btn" class="primary"><span data-t="Gönder">Gönder</span></button>
         </form>
       </div>
     </main>
@@ -106,7 +112,7 @@
   <!-- Settings -->
   <section id="settings" class="screen hidden">
     <nav class="set-nav">
-      <div class="set-brand"><img src="logo.svg" alt="" class="side-logo" /><span class="wordmark">Ayarlar</span></div>
+      <div class="set-brand"><img src="logo.svg" alt="" class="side-logo" /><span class="wordmark" data-t="Ayarlar">Ayarlar</span></div>
       <button id="settings-back" class="back"></button>
       <div id="set-links"></div>
     </nav>
@@ -116,7 +122,7 @@
   <!-- Modal -->
   <div id="modal" class="modal hidden">
     <div class="modal-card">
-      <header><h3 id="modal-title" class="serif"></h3><button id="modal-close" class="icon" title="Kapat"></button></header>
+      <header><h3 id="modal-title" class="serif"></h3><button id="modal-close" class="icon" title="Kapat" data-t-title="Kapat"></button></header>
       <div id="modal-body"></div>
     </div>
   </div>

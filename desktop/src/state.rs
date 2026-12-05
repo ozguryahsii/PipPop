@@ -16,6 +16,7 @@
 //! so whether a panic password is set cannot be told from the files or from
 //! how long unlocking takes.
 
+use crate::i18n::t;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -80,6 +81,10 @@ pub struct Config {
     /// lock screen uses it too.
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// "tr" or "en"; empty until chosen (the window then follows the
+    /// system language).
+    #[serde(default)]
+    pub lang: String,
 }
 
 fn default_theme() -> String {
@@ -100,6 +105,7 @@ impl Default for Config {
             wipe_after: 0,
             blur: false,
             theme: default_theme(),
+            lang: String::new(),
         }
     }
 }
@@ -172,10 +178,11 @@ pub type Sends = Vec<(PeerId, MeshMessage)>;
 
 impl Shared {
     pub fn new(app: AppHandle, data_dir: PathBuf) -> Arc<Self> {
-        let config = std::fs::read(data_dir.join("config.json"))
+        let config: Config = std::fs::read(data_dir.join("config.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        crate::i18n::set(&config.lang);
         let shared = Arc::new(Self {
             app,
             data_dir,
@@ -240,7 +247,10 @@ impl Shared {
 
     pub async fn create_account(&self, passphrase: &str) -> Result<(), String> {
         if self.has_account() {
-            return Err("Bu cihazda zaten bir hesap var.".into());
+            return Err(t(
+                "Bu cihazda zaten bir hesap var.",
+                "There is already an account on this device.",
+            ));
         }
         self.install(Engine::new(), passphrase).await
     }
@@ -298,21 +308,27 @@ impl Shared {
                 let wipe_after = self.config.lock().unwrap().wipe_after;
                 if wipe_after > 0 && attempts.failures >= wipe_after {
                     self.wipe().await;
-                    return Err("Parola yanlış.".into());
+                    return Err(t("Parola yanlış.", "Wrong password."));
                 }
                 attempts.save(&self.data_dir);
                 let wait = attempts.wait_secs(now);
                 let mut msg = if wait > 0 {
                     wait_text(wait)
                 } else {
-                    "Parola yanlış.".into()
+                    t("Parola yanlış.", "Wrong password.")
                 };
                 if wipe_after > 0 {
                     let left = wipe_after - attempts.failures;
                     if left <= 3 {
-                        msg.push_str(&format!(
-                            " Dikkat: {left} yanlış denemeden sonra bu cihazdaki tüm PipPop verileri silinecek."
-                        ));
+                        msg.push_str(&if crate::i18n::en() {
+                            format!(
+                                " Warning: after {left} more wrong password(s), all PipPop data on this device will be deleted."
+                            )
+                        } else {
+                            format!(
+                                " Dikkat: {left} yanlış denemeden sonra bu cihazdaki tüm PipPop verileri silinecek."
+                            )
+                        });
                     }
                 }
                 Err(msg)
@@ -324,7 +340,7 @@ impl Shared {
     pub async fn check_password(&self, passphrase: &str) -> Result<(), String> {
         match self.attempt(passphrase, false).await? {
             Checked::Account(..) => Ok(()),
-            Checked::Panic => Err("Parola yanlış.".into()),
+            Checked::Panic => Err(t("Parola yanlış.", "Wrong password.")),
         }
     }
 
@@ -453,6 +469,7 @@ impl Shared {
         let _ = std::fs::remove_dir_all(self.files_dir());
         let _ = std::fs::remove_file(self.data_dir.join("config.json"));
         *self.config.lock().unwrap() = Config::default();
+        crate::i18n::set("");
         if self.tor.lock().await.is_some() {
             // Tor is running in this process and holds its folder; it is
             // removed on the next start, and Tor stays off until then.
@@ -528,21 +545,34 @@ impl Shared {
         passphrase: &str,
     ) -> Result<(), String> {
         if self.has_account() {
-            return Err("Bu cihazda zaten bir hesap var.".into());
+            return Err(t(
+                "Bu cihazda zaten bir hesap var.",
+                "There is already an account on this device.",
+            ));
         }
         let pw = backup_password.to_owned();
         let (_, plain) = tokio::task::spawn_blocking(move || VaultKey::unlock(&pw, &file))
             .await
             .map_err(|e| e.to_string())?
-            .map_err(|_| "Yedek parolası yanlış veya dosya bir PipPop yedeği değil.".to_string())?;
+            .map_err(|_| {
+                t(
+                    "Yedek parolası yanlış veya dosya bir PipPop yedeği değil.",
+                    "Wrong backup password, or the file isn't a PipPop backup.",
+                )
+            })?;
         let backup: Backup = serde_json::from_slice(&plain)
             .ok()
             .filter(|b: &Backup| b.format == BACKUP_FORMAT && b.version == BACKUP_VERSION)
-            .ok_or("Yedek dosyası okunamadı.")?;
+            .ok_or(t(
+                "Yedek dosyası okunamadı.",
+                "Couldn't read the backup file.",
+            ))?;
         let state = zeroize::Zeroizing::new(
-            pippop_core::util::b64_decode(&backup.engine).map_err(|_| "Yedek dosyası bozuk.")?,
+            pippop_core::util::b64_decode(&backup.engine)
+                .map_err(|_| t("Yedek dosyası bozuk.", "The backup file is damaged."))?,
         );
-        let mut engine = Engine::import_state(&state).map_err(|_| "Yedek dosyası bozuk.")?;
+        let mut engine = Engine::import_state(&state)
+            .map_err(|_| t("Yedek dosyası bozuk.", "The backup file is damaged."))?;
         let now = unix_now();
         let packets = engine.restore_reset(now);
         let key = VaultKey::create(passphrase, KdfParams::DEFAULT).map_err(|e| e.to_string())?;
@@ -569,10 +599,17 @@ impl Shared {
     /// address. Contacts and messages are not in the words.
     pub async fn restore_words(&self, words: &str, passphrase: &str) -> Result<(), String> {
         if self.has_account() {
-            return Err("Bu cihazda zaten bir hesap var.".into());
+            return Err(t(
+                "Bu cihazda zaten bir hesap var.",
+                "There is already an account on this device.",
+            ));
         }
-        let engine = Engine::from_recovery_words(words)
-            .map_err(|_| "Kurtarma kelimeleri geçersiz. 24 kelimeyi sırasıyla yaz.".to_string())?;
+        let engine = Engine::from_recovery_words(words).map_err(|_| {
+            t(
+                "Kurtarma kelimeleri geçersiz. 24 kelimeyi sırasıyla yaz.",
+                "Invalid recovery words. Type all 24 words in order.",
+            )
+        })?;
         self.install(engine, passphrase).await
     }
 

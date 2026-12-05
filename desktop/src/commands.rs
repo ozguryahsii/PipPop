@@ -1,6 +1,7 @@
 //! Commands the UI can invoke. Every command returns a user-facing Turkish
 //! error string on failure.
 
+use crate::i18n::t;
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -20,17 +21,28 @@ type R<T> = Result<T, String>;
 
 fn tr(e: Error) -> String {
     match e {
-        Error::InvalidCard | Error::BadSignature => {
-            "Kişi kartı geçersiz. Kartın tamamını kopyaladığından emin ol.".into()
-        }
-        Error::SelfContact => "Kendi kartını ekleyemezsin.".into(),
-        Error::UnknownContact => "Kişi bulunamadı veya engellenmiş.".into(),
-        Error::UnknownGroup => "Grup bulunamadı.".into(),
-        Error::NotGroupAdmin => "Bunu sadece grup yöneticisi yapabilir.".into(),
-        Error::TooLarge => {
-            "Mesaj boş veya çok uzun (en fazla 8000 karakter, dosyalar en fazla 25 MB).".into()
-        }
-        Error::Image => "Fotoğraf okunamadı.".into(),
+        Error::InvalidCard | Error::BadSignature => t(
+            "Kişi kartı geçersiz. Kartın tamamını kopyaladığından emin ol.",
+            "Invalid contact card. Make sure you copied the whole card.",
+        ),
+        Error::SelfContact => t(
+            "Kendi kartını ekleyemezsin.",
+            "You can't add your own card.",
+        ),
+        Error::UnknownContact => t(
+            "Kişi bulunamadı veya engellenmiş.",
+            "Contact not found or blocked.",
+        ),
+        Error::UnknownGroup => t("Grup bulunamadı.", "Group not found."),
+        Error::NotGroupAdmin => t(
+            "Bunu sadece grup yöneticisi yapabilir.",
+            "Only the group admin can do this.",
+        ),
+        Error::TooLarge => t(
+            "Mesaj boş veya çok uzun (en fazla 8000 karakter, dosyalar en fazla 25 MB).",
+            "The message is empty or too long (up to 8000 characters; files up to 25 MB).",
+        ),
+        Error::Image => t("Fotoğraf okunamadı.", "Couldn't read the photo."),
         other => other.to_string(),
     }
 }
@@ -43,10 +55,12 @@ async fn with_node<T>(
     let mut sends = Vec::new();
     let result = {
         if shared.is_screen_locked() {
-            return Err("Uygulama kilitli.".into());
+            return Err(t("Uygulama kilitli.", "The app is locked."));
         }
         let mut guard = shared.node.lock().await;
-        let node = guard.as_mut().ok_or("Uygulama kilitli.")?;
+        let node = guard
+            .as_mut()
+            .ok_or(t("Uygulama kilitli.", "The app is locked."))?;
         let r = f(shared, node, &mut sends);
         node.dirty = true;
         r
@@ -120,10 +134,10 @@ pub fn touch(state: S<'_>) {
 #[tauri::command]
 pub async fn set_security(state: S<'_>, auto_lock_mins: u32, wipe_after: u32, blur: bool) -> R<()> {
     if state.is_screen_locked() {
-        return Err("Uygulama kilitli.".into());
+        return Err(t("Uygulama kilitli.", "The app is locked."));
     }
     if !matches!(auto_lock_mins, 0 | 5 | 15 | 60) || !matches!(wipe_after, 0 | 5 | 10 | 20) {
-        return Err("Geçersiz ayar.".into());
+        return Err(t("Geçersiz ayar.", "Invalid setting."));
     }
     {
         let mut c = state.config.lock().unwrap();
@@ -140,9 +154,21 @@ pub async fn set_security(state: S<'_>, auto_lock_mins: u32, wipe_after: u32, bl
 #[tauri::command]
 pub fn set_theme(state: S<'_>, theme: String) -> R<()> {
     if !matches!(theme.as_str(), "dark" | "light" | "system") {
-        return Err("Geçersiz ayar.".into());
+        return Err(t("Geçersiz ayar.", "Invalid setting."));
     }
     state.config.lock().unwrap().theme = theme;
+    state.save_config();
+    Ok(())
+}
+
+/// Language of the whole app: "tr" or "en". Works on the lock screen too.
+#[tauri::command]
+pub fn set_lang(state: S<'_>, lang: String) -> R<()> {
+    if !matches!(lang.as_str(), "tr" | "en") {
+        return Err(t("Geçersiz ayar.", "Invalid setting."));
+    }
+    crate::i18n::set(&lang);
+    state.config.lock().unwrap().lang = lang;
     state.save_config();
     Ok(())
 }
@@ -249,7 +275,7 @@ pub async fn contact_action(
                 e.remove_contact(&t).map_err(tr)?;
                 return Ok(removed);
             }
-            _ => return Err("Bilinmeyen işlem.".into()),
+            _ => return Err(crate::i18n::t("Bilinmeyen işlem.", "Unknown action.")),
         }
         Ok(Vec::new())
     })
@@ -299,9 +325,12 @@ pub async fn send_file(
     let path = std::path::PathBuf::from(path);
     let data = tokio::fs::read(&path)
         .await
-        .map_err(|_| "Dosya okunamadı.".to_string())?;
+        .map_err(|_| t("Dosya okunamadı.", "Couldn't read the file."))?;
     if data.len() > pippop_core::attachment::MAX_ATTACHMENT_SIZE {
-        return Err("Dosya en fazla 25 MB olabilir.".into());
+        return Err(t(
+            "Dosya en fazla 25 MB olabilir.",
+            "Files can be at most 25 MB.",
+        ));
     }
     let name = path
         .file_name()
@@ -319,7 +348,7 @@ pub async fn send_file(
         (
             photo.jpeg,
             "image/jpeg".to_owned(),
-            "foto.jpg".to_owned(),
+            t("foto.jpg", "photo.jpg"),
             Some(photo.thumbnail),
         )
     } else {
@@ -362,9 +391,12 @@ pub async fn attachment_data(state: S<'_>, attachment_id: String) -> R<Option<St
 #[tauri::command]
 pub async fn save_attachment(state: S<'_>, attachment_id: String, dest: String) -> R<()> {
     let data = with_node(&state, |shared, node, _| {
-        shared
-            .load_file(node, &attachment_id)
-            .ok_or_else(|| "Dosya henüz tamamlanmadı.".to_string())
+        shared.load_file(node, &attachment_id).ok_or_else(|| {
+            t(
+                "Dosya henüz tamamlanmadı.",
+                "The file hasn't finished downloading yet.",
+            )
+        })
     })
     .await?;
     tokio::fs::write(dest, data)
@@ -380,7 +412,7 @@ pub async fn groups(state: S<'_>) -> R<Vec<GroupInfo>> {
 #[tauri::command]
 pub async fn create_group(state: S<'_>, name: String, members: Vec<String>) -> R<GroupInfo> {
     if name.trim().is_empty() {
-        return Err("Grup adı boş olamaz.".into());
+        return Err(t("Grup adı boş olamaz.", "The group name can't be empty."));
     }
     with_node(&state, |_, node, sends| {
         let members: Vec<Token> = members.iter().map(|m| token(m)).collect();
@@ -524,16 +556,21 @@ pub async fn export_backup(
     check_new_password(&backup_password)?;
     // Argon2 runs inside; fine to hold the node briefly while saving.
     if state.is_screen_locked() {
-        return Err("Uygulama kilitli.".into());
+        return Err(t("Uygulama kilitli.", "The app is locked."));
     }
     let blob = {
         let guard = state.node.lock().await;
-        let node = guard.as_ref().ok_or("Uygulama kilitli.")?;
+        let node = guard
+            .as_ref()
+            .ok_or(t("Uygulama kilitli.", "The app is locked."))?;
         state.export_backup(node, &backup_password, include_files)?
     };
-    tokio::fs::write(dest, blob)
-        .await
-        .map_err(|_| "Yedek dosyası yazılamadı.".to_string())
+    tokio::fs::write(dest, blob).await.map_err(|_| {
+        t(
+            "Yedek dosyası yazılamadı.",
+            "Couldn't write the backup file.",
+        )
+    })
 }
 
 #[tauri::command]
@@ -546,7 +583,7 @@ pub async fn restore_backup(
     check_new_password(&passphrase)?;
     let file = tokio::fs::read(path)
         .await
-        .map_err(|_| "Yedek dosyası okunamadı.".to_string())?;
+        .map_err(|_| t("Yedek dosyası okunamadı.", "Couldn't read the backup file."))?;
     state
         .restore_backup(file, &backup_password, &passphrase)
         .await?;
@@ -582,7 +619,10 @@ pub async fn recovery_words(state: S<'_>, passphrase: String) -> R<String> {
 pub async fn set_panic_password(state: S<'_>, passphrase: String, panic: String) -> R<()> {
     check_new_password(&panic)?;
     if panic == passphrase {
-        return Err("Panik parolası hesap parolasından farklı olmalı.".into());
+        return Err(t(
+            "Panik parolası hesap parolasından farklı olmalı.",
+            "The panic password must be different from your account password.",
+        ));
     }
     state.check_password(&passphrase).await?;
     let shared = state.inner().clone();

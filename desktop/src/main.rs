@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod i18n;
 mod net;
 mod security;
 mod state;
@@ -120,6 +121,7 @@ fn main() {
             commands::set_security,
             commands::set_theme,
             commands::set_receipts,
+            commands::set_lang,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PipPop");
