@@ -27,6 +27,10 @@
       </form>
       <p id="lock-error" class="error"></p>
       <p id="lock-busy" class="hint hidden">Anahtarlar hazırlanıyor…</p>
+      <div id="restore-links" class="restore-links hidden">
+        <button id="restore-backup-btn" class="link">Yedekten geri yükle</button>
+        <button id="restore-words-btn" class="link">Kurtarma kelimeleriyle geri yükle</button>
+      </div>
     </div>
   </section>
 
@@ -39,6 +43,11 @@
           <strong>PipPop</strong>
           <button id="me-token" class="link mono" title="Profilim ve QR kodum"></button>
         </div>
+        <select id="my-presence" class="presence-select" title="Durumun: kişilerin seni nasıl görür">
+          <option value="online">🟢 Çevrimiçi</option>
+          <option value="busy">🔴 Meşgul</option>
+          <option value="invisible">⚪ Görünmez</option>
+        </select>
         <button id="settings-btn" class="icon" title="Ayarlar">⚙</button>
       </header>
       <div id="net" class="net">
@@ -62,7 +71,7 @@
       <div id="chat-view" class="hidden">
         <header class="chat-head">
           <div class="chat-title">
-            <h2 id="chat-name"></h2>
+            <h2><span id="chat-dot" class="dot"></span><span id="chat-name"></span></h2>
             <span id="chat-sub" class="mono sub"></span>
           </div>
           <label class="timer" title="Kaybolan mesajlar">

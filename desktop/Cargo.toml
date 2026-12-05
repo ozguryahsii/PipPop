@@ -25,7 +25,9 @@ zeroize = "1"
 futures = "0.3"
 directories = "6"
 infer = "0.19"
-arti-client = { version = "0.49", default-features = false, features = ["tokio", "rustls", "compression", "onion-service-client", "onion-service-service", "static-sqlite", "bridge-client", "pt-client"] }
+arti-client = { version = "0.49", default-features = false, features = ["tokio", "rustls", "compression", "onion-service-client", "onion-service-service", "static-sqlite", "bridge-client", "pt-client", "experimental-api"] }
+tor-hscrypto = "0.49"
+tor-llcrypto = "0.49"
 tor-hsservice = "0.49"
 tor-cell = "0.49"
 tor-proto = "0.49"

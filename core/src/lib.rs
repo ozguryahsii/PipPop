@@ -27,9 +27,10 @@ pub mod vault;
 
 pub use engine::{
     ContactStatus, Conversation, ConversationSummary, Engine, Event, MessageContent, MessageStatus,
-    Outcome, RemovedMessage, StoredMessage,
+    MyPresence, Outcome, PRESENCE_TTL_SECS, RemovedMessage, StoredMessage,
 };
 pub use envelope::Packet;
 pub use error::{Error, Result};
 pub use identity::{ContactCard, Token};
 pub use mesh::{MeshMessage, PeerId, Router, RouterConfig};
+pub use protocol::Presence;

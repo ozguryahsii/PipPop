@@ -71,6 +71,47 @@ ilk düğüm gibi). obfs4 köprüleri de desteklenir. Köprü desteğini Tor
 Projesi'nin resmi `lyrebird` yardımcı programı sağlar; kurulum dosyasına
 gömülüdür.
 
+### Durum: Çevrimiçi / Meşgul / Görünmez
+
+Sol üstteki seçiciden durumunu ayarla (Teams'teki gibi). Kişilerinin
+yanında yeşil (çevrimiçi), kırmızı (meşgul) veya gri (çevrimdışı) nokta
+görünür. Durum yalnızca **kabul ettiğin** kişilere, şifreli olarak gider;
+yabancılar ve aradaki cihazlar göremez.
+
+**Görünmez:** Kişilerin seni çevrimdışı görür ve mesajlarına ✓✓ gitmez.
+Mesajları yine alırsın ve yazabilirsin.
+
+### Bilgisayarım bozulursa / format atarsam?
+
+Sunucu olmadığı için verilerin yalnızca senin cihazında durur. Kaybetmemek
+için iki yol var (**Ayarlar → Hesap ve güvenlik**):
+
+| | Ne geri gelir? | Nasıl? |
+|---|---|---|
+| **Şifreli yedek** (`.pipbackup` dosyası) | Her şey: kişiler, gruplar, mesajlar, fotoğraflar, aynı token ve Tor adresi | Dosyayı USB'ye vb. kaydet. Ayrı bir **yedek parolası** ile şifrelenir. Yeni kurulumda açılış ekranında **Yedekten geri yükle**. |
+| **24 kurtarma kelimesi** | Kimliğin: aynı token ve aynı Tor adresi | Kâğıda yaz. Yeni kurulumda **Kurtarma kelimeleriyle geri yükle**. Kişilerini kartlarıyla yeniden eklemen gerekir (seni tanımaya devam ederler, yeni istek görmezler). |
+
+Yedeği geri yükleyince şifreli oturumlar kendiliğinden yenilenir: kişilerin
+ve grupların ek bir şey yapmaz. Yedekten **sonra** gelen mesajlar geri
+gelmez.
+
+Kurtarma kelimelerini bilen herkes senin yerine geçebilir. Fotoğrafını
+çekme, kimseyle paylaşma.
+
+### Her şeyi sil ve panik parolası
+
+- **Her şeyi sil:** Hesap parolanı sorar, bu cihazdaki tüm PipPop
+  verilerini siler ve uygulamayı yeniden başlatır.
+- **Panik parolası:** Ayarlardan belirlenir, hesap parolasından farklı
+  olmalı. Açılışta parola yerine panik parolası yazılırsa PipPop **hiçbir
+  şey söylemeden** her şeyi siler ve bu parolayla boş, yeni bir hesap açar.
+  Uygulama hiç kullanılmamış gibi görünür. Panik parolası ayarlı olsa da
+  olmasa da dosyalar ve açılış süresi aynıdır; ayarlandığı dışarıdan
+  anlaşılmaz.
+
+Kişilerin seni hâlâ ekli görür ama mesajları sana ulaşmaz. Yedeğin veya
+kurtarma kelimelerin varsa geri dönebilirsin.
+
 Tek bilgisayarda iki profil denemek için (geliştiriciler):
 `PIPPOP_PROFILE=ikinci ./PipPop`
 
@@ -85,6 +126,10 @@ Tek bilgisayarda iki profil denemek için (geliştiriciler):
 | Yerel ağ taşıma (otomatik keşif) | ✅ |
 | Tor taşıma (gömülü Arti, onion servis) | ✅ (gerçek ağda test edilmeli) |
 | Tor köprüleri (WebTunnel, obfs4) | ✅ |
+| Durum (Çevrimiçi / Meşgul / Görünmez) | ✅ |
+| Şifreli yedek, 24 kurtarma kelimesi | ✅ |
+| Her şeyi sil, panik parolası | ✅ |
+| Birden fazla cihaz (aynı hesap) | ⏳ ileride |
 | Bluetooth LE mesh | ⏳ (mobil ile birlikte) |
 | Android, ardından iOS | ⏳ |
 | Bağımsız güvenlik denetimi | ⏳ bkz. [SECURITY.md](SECURITY.md) |
@@ -116,9 +161,12 @@ Masaüstü için başta Flutter düşünülmüştü; Tauri seçildi çünkü Rus
 
 ## Kimlik ve token
 
-Hesap oluştururken cihazda şu anahtarlar üretilir: **Ed25519** imza,
-**Curve25519** kimlik, **Curve25519** ön-anahtar ve **X-Wing** gelen kutusu
-anahtarı (ML-KEM-768 + X25519).
+Hesap oluştururken cihazda rastgele 32 baytlık bir **tohum** üretilir;
+bu tohum 24 kurtarma kelimesi olarak gösterilir (BIP-39). Şu anahtarların
+hepsi tohumdan HKDF-SHA256 ile türetilir: **Ed25519** imza, **Curve25519**
+kimlik, **Curve25519** ön-anahtar, **X-Wing** gelen kutusu anahtarı
+(ML-KEM-768 + X25519) ve **Tor onion adresi** anahtarı. Bu yüzden aynı
+kelimeler her zaman aynı token'ı ve aynı Tor adresini verir.
 
 **Kişi kartı** (`pippop2.…`) bu açık anahtarları, (varsa) imzalı Tor
 adresini ve bir imzayı içerir. Paylaşılan şey budur.
@@ -136,6 +184,7 @@ ekledim?" diye karşılaştırmak içindir. Tor adresi değişse de token deği�
 | Mesh zarfı | **HPKE** (RFC 9180) + **X-Wing** KEM (ML-KEM-768 + X25519, kuantum sonrası), HKDF-SHA256, ChaCha20-Poly1305. Pakette **alıcı ve gönderici alanı yoktur**; içerik sabit boyutlara doldurulur. |
 | Fotoğraf/dosya | Rastgele anahtar, **XChaCha20-Poly1305**, 30 KiB parçalar, SHA-256 bütünlük. Fotoğraflar yeniden kodlanır, **EXIF/GPS silinir**. En fazla 25 MB. |
 | Cihazdaki veriler | **Argon2id** (64 MiB, 3 tur) + XChaCha20-Poly1305. |
+| Yedek dosyası | Aynı yöntem, ayrı yedek parolasıyla. Geri yüklemede tüm Olm oturumları ve grup anahtarları yenilenir (eski anahtarlar tekrar kullanılmaz). |
 
 Olm/Megolm için Matrix'in bağımsız denetimden geçmiş
 [vodozemac](https://github.com/matrix-org/vodozemac) kütüphanesi, HPKE için
@@ -180,6 +229,13 @@ Ayrıntılı tehdit modeli: [SECURITY.md](SECURITY.md).
 - Kurulum dosyaları kod-imzalı değil (yukarıdaki uyarılar).
 - Yerel ağda PipPop çalıştığınız görülebilir (kimliğiniz değil).
 - Bluetooth ve mobil uygulamalar henüz yok.
+- Aynı hesap aynı anda yalnızca bir cihazda kullanılmalı. Yedeği ikinci
+  bir cihaza yükleyip ikisini birden kullanmak mesajların bölünmesine yol
+  açar.
+- Silme işlemi dosyaların üstüne rastgele veri yazar, ama SSD'ler ve
+  işletim sistemi (takas dosyası, yedekleme) eski kopyalar tutabilir.
+  Adli incelemeye karşı tam disk şifrelemesi (BitLocker / FileVault)
+  kullanın.
 
 ## Geliştirme
 

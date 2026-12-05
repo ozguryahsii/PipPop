@@ -110,6 +110,19 @@ pub struct TorInstance {
     _service: Arc<tor_hsservice::RunningOnionService>,
 }
 
+type Launched = Option<(
+    Arc<tor_hsservice::RunningOnionService>,
+    futures::stream::BoxStream<'static, tor_hsservice::RendRequest>,
+)>;
+
+/// The two launch calls return different stream types; box them.
+fn boxed<S>(o: Option<(Arc<tor_hsservice::RunningOnionService>, S)>) -> Launched
+where
+    S: futures::Stream<Item = tor_hsservice::RendRequest> + Send + 'static,
+{
+    o.map(|(s, r)| (s, futures::StreamExt::boxed(r)))
+}
+
 /// Creates the Tor instance on first use, or applies the current settings
 /// (bridges) to the running one.
 async fn instance(shared: &Arc<Shared>) -> Result<Arc<TorInstance>, String> {
@@ -121,6 +134,14 @@ async fn instance(shared: &Arc<Shared>) -> Result<Arc<TorInstance>, String> {
             .reconfigure(&cfg, arti_client::config::Reconfigure::AllOrNothing)
             .map_err(|e| format!("Yeni Tor ayarı uygulanamadı, uygulamayı yeniden başlat ({e})"))?;
         return Ok(existing.clone());
+    }
+
+    // After "delete everything" the old Tor folder (with the old onion key)
+    // could not be removed while Tor was running; remove it now.
+    let marker = shared.data_dir.join(crate::state::TOR_WIPE_MARKER);
+    if marker.exists() {
+        let _ = std::fs::remove_dir_all(shared.data_dir.join("tor"));
+        let _ = std::fs::remove_file(&marker);
     }
 
     let runtime = PreferredRuntime::current().map_err(|e| e.to_string())?;
@@ -135,8 +156,28 @@ async fn instance(shared: &Arc<Shared>) -> Result<Arc<TorInstance>, String> {
         .nickname("pippop".parse().expect("valid nickname"))
         .build()
         .map_err(|e| e.to_string())?;
-    let (service, requests) = client
-        .launch_onion_service(svc_cfg)
+    // Accounts made (or restored) from recovery words derive the onion key
+    // from the same seed, so restoring brings back the same address. Arti
+    // refuses to overwrite a stored key; then the stored one is used.
+    let seed_key = match shared.node.lock().await.as_ref() {
+        Some(node) => node.engine.onion_secret(),
+        None => None,
+    };
+    let launched = match seed_key {
+        Some(secret) => {
+            let kp = tor_llcrypto::pk::ed25519::Keypair::from(&*secret);
+            let expanded = tor_llcrypto::pk::ed25519::ExpandedKeypair::from(&kp);
+            match client.launch_onion_service_with_hsid(
+                svc_cfg.clone(),
+                tor_hscrypto::pk::HsIdKeypair::from(expanded),
+            ) {
+                Ok(s) => Ok(boxed(s)),
+                Err(_) => client.launch_onion_service(svc_cfg).map(boxed),
+            }
+        }
+        None => client.launch_onion_service(svc_cfg).map(boxed),
+    };
+    let (service, requests) = launched
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "onion service disabled".to_string())?;
     let onion = service

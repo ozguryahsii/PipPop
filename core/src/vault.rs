@@ -109,6 +109,19 @@ fn parse_header(data: &[u8]) -> Result<(KdfParams, [u8; 16])> {
     Ok((params, data[21..37].try_into().unwrap()))
 }
 
+/// Random bytes shaped exactly like a vault that holds `plain_len` bytes
+/// (valid header, random salt, nonce and ciphertext). Used where even the
+/// existence of a real vault must not show, e.g. the panic-password file:
+/// with no panic password set it holds one of these instead.
+pub fn decoy(plain_len: usize, params: KdfParams) -> Result<Vec<u8>> {
+    let salt: [u8; 16] = random_array()?;
+    let mut out = header(params, &salt).to_vec();
+    let mut rest = vec![0u8; NONCE_LEN + plain_len + 16];
+    getrandom::fill(&mut rest).map_err(|_| Error::Rng)?;
+    out.extend_from_slice(&rest);
+    Ok(out)
+}
+
 impl VaultKey {
     /// Create a key for a new vault (fresh random salt).
     pub fn create(passphrase: &str, params: KdfParams) -> Result<Self> {
@@ -200,5 +213,19 @@ mod tests {
         let mut absurd = file;
         absurd[9..13].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(VaultKey::unlock("pw", &absurd).is_err());
+    }
+
+    #[test]
+    fn decoy_looks_like_a_vault_but_opens_with_nothing() {
+        let real = VaultKey::create("panik", KdfParams::INSECURE_FAST)
+            .unwrap()
+            .seal(b"0123456789")
+            .unwrap();
+        let fake = decoy(10, KdfParams::INSECURE_FAST).unwrap();
+        assert_eq!(real.len(), fake.len());
+        assert_eq!(real[..21], fake[..21], "same magic, version and parameters");
+        assert!(VaultKey::unlock("panik", &real).is_ok());
+        assert!(VaultKey::unlock("panik", &fake).is_err());
+        assert!(VaultKey::unlock("", &fake).is_err());
     }
 }

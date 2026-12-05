@@ -512,3 +512,167 @@ fn events_serialise_for_the_ui() {
     let summaries = a.conversations();
     assert_eq!(summaries.len(), 1);
 }
+
+/// Two people who added each other and have talked a bit.
+fn friends() -> (Engine, Engine, Token, Token) {
+    let mut a = Engine::new();
+    let mut b = Engine::new();
+    let bt = a.add_contact(&b.my_card(), "B", T0).unwrap();
+    let (_, p) = a.send_text(&bt, "selam", T0).unwrap();
+    deliver(&mut b, &p, T0);
+    let at = a.my_token();
+    b.accept_contact(&at).unwrap();
+    let (_, p) = b.send_text(&at, "selam sana da", T0).unwrap();
+    deliver(&mut a, &p, T0);
+    (a, b, at, bt)
+}
+
+#[test]
+fn restoring_an_old_backup_resumes_direct_and_group_chats() {
+    let (mut alice, mut bob, at, bt) = friends();
+    let mut carol = Engine::new();
+    let ct = alice.add_contact(&carol.my_card(), "C", T0).unwrap();
+    let (info, invites) = alice.create_group("Ekip", &[bt.clone(), ct], T0).unwrap();
+    let gid = group_id(&info);
+    deliver(&mut bob, &invites, T0);
+    deliver(&mut carol, &invites, T0);
+    let (_, p) = alice.send_group_text(&gid, "ilk", T0).unwrap();
+    deliver(&mut bob, &p, T0);
+    deliver(&mut carol, &p, T0);
+
+    // Alice saves a backup, then the conversation goes on without it.
+    let backup = alice.export_state();
+    for i in 0..5 {
+        let (_, p) = alice.send_text(&bt, &format!("a{i}"), T0 + 10 + i).unwrap();
+        deliver(&mut bob, &p, T0 + 10 + i);
+        let (_, p) = bob.send_text(&at, &format!("b{i}"), T0 + 10 + i).unwrap();
+        deliver(&mut alice, &p, T0 + 10 + i);
+        let (_, p) = bob
+            .send_group_text(&gid, &format!("g{i}"), T0 + 10 + i)
+            .unwrap();
+        deliver(&mut alice, &p, T0 + 10 + i);
+        deliver(&mut carol, &p, T0 + 10 + i);
+    }
+
+    // Alice's computer dies; she restores the old backup.
+    let mut restored = Engine::import_state(&backup).unwrap();
+    assert_eq!(restored.my_token(), at);
+    let t = T0 + 100;
+    let reset = restored.restore_reset(t);
+    assert_eq!(reset.len(), 2, "one reset per contact (Bob and Carol)");
+    deliver(&mut bob, &reset, t);
+    deliver(&mut carol, &reset, t);
+
+    // Direct chat works both ways.
+    let (_, p) = bob.send_text(&at, "geri mi geldin?", t + 1).unwrap();
+    assert_eq!(
+        texts(&deliver(&mut restored, &p, t + 1).0),
+        ["geri mi geldin?"]
+    );
+    let (_, p) = restored.send_text(&bt, "evet", t + 2).unwrap();
+    assert_eq!(texts(&deliver(&mut bob, &p, t + 2).0), ["evet"]);
+
+    // Group chat: Bob and Carol rotated their keys, so Alice can read them,
+    // and Alice's own new key reaches them.
+    let (_, p) = bob.send_group_text(&gid, "grup bob", t + 3).unwrap();
+    assert_eq!(texts(&deliver(&mut restored, &p, t + 3).0), ["grup bob"]);
+    let (_, p) = carol.send_group_text(&gid, "grup carol", t + 4).unwrap();
+    assert_eq!(texts(&deliver(&mut restored, &p, t + 4).0), ["grup carol"]);
+    let (_, p) = restored.send_group_text(&gid, "grup alice", t + 5).unwrap();
+    assert_eq!(texts(&deliver(&mut bob, &p, t + 5).0), ["grup alice"]);
+    assert_eq!(texts(&deliver(&mut carol, &p, t + 5).0), ["grup alice"]);
+}
+
+#[test]
+fn recovery_words_bring_back_the_same_person() {
+    let (alice, mut bob, at, _) = friends();
+    let words = alice.recovery_words().expect("new accounts have words");
+    drop(alice);
+
+    // New computer: only the 24 words. Contacts must be added again.
+    let mut back = Engine::from_recovery_words(&words).unwrap();
+    assert_eq!(back.my_token(), at);
+    assert_eq!(back.contacts(T0).len(), 0);
+    let bt = back.add_contact(&bob.my_card(), "B", T0).unwrap();
+    let (_, p) = back.send_text(&bt, "telefonum değişti", T0 + 5).unwrap();
+    let (events, _) = deliver(&mut bob, &p, T0 + 5);
+    assert_eq!(texts(&events), ["telefonum değişti"]);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::ContactRequest { .. })),
+        "Bob still knows her: same token, no new request"
+    );
+    let (_, p) = bob.send_text(&at, "hoş geldin", T0 + 6).unwrap();
+    assert_eq!(texts(&deliver(&mut back, &p, T0 + 6).0), ["hoş geldin"]);
+
+    assert!(Engine::from_recovery_words("yanlış kelimeler").is_err());
+}
+
+#[test]
+fn presence_dots_and_invisible_mode() {
+    let (mut alice, mut bob, at, bt) = friends();
+    let presence_of = |e: &Engine, t: &Token, now| {
+        e.contacts(now)
+            .into_iter()
+            .find(|c| &c.token == t)
+            .unwrap()
+            .presence
+    };
+    assert_eq!(presence_of(&bob, &at, T0), Presence::Offline);
+
+    let p = alice.presence_packets(T0);
+    assert_eq!(p.len(), 1);
+    let (events, reply) = deliver(&mut bob, &p, T0);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::PresenceChanged {
+            presence: Presence::Online,
+            ..
+        }
+    )));
+    assert_eq!(presence_of(&bob, &at, T0 + 60), Presence::Online);
+    // Bob answers the first one right away; Alice (hearing from him for the
+    // first time too) answers once, and there it stops.
+    assert_eq!(reply.len(), 1);
+    let (_, back) = deliver(&mut alice, &reply, T0 + 1);
+    assert_eq!(presence_of(&alice, &bt, T0 + 2), Presence::Online);
+    assert!(
+        deliver(&mut bob, &back, T0 + 2).1.is_empty(),
+        "no ping-pong"
+    );
+    assert!(
+        deliver(&mut bob, &alice.presence_packets(T0 + 3), T0 + 3)
+            .1
+            .is_empty()
+    );
+    // Without a fresh announcement the dot goes grey.
+    assert_eq!(
+        presence_of(&bob, &at, T0 + 3 + PRESENCE_TTL_SECS + 1),
+        Presence::Offline
+    );
+
+    let p = alice.set_presence(MyPresence::Busy, T0 + 70);
+    deliver(&mut bob, &p, T0 + 70);
+    assert_eq!(presence_of(&bob, &at, T0 + 71), Presence::Busy);
+
+    // Invisible: Bob sees "offline" and gets no delivery receipts.
+    let p = alice.set_presence(MyPresence::Invisible, T0 + 80);
+    deliver(&mut bob, &p, T0 + 80);
+    assert_eq!(presence_of(&bob, &at, T0 + 81), Presence::Offline);
+    let (_, p) = bob.send_text(&at, "orada mısın?", T0 + 90).unwrap();
+    let (events, receipts) = deliver(&mut alice, &p, T0 + 90);
+    assert_eq!(texts(&events), ["orada mısın?"]);
+    assert!(receipts.is_empty());
+
+    // People we have not accepted cannot show a status.
+    let mut stranger = Engine::new();
+    stranger.add_contact(&alice.my_card(), "", T0).unwrap();
+    let (_, p) = stranger.send_text(&at, "merhaba", T0).unwrap();
+    deliver(&mut alice, &p, T0);
+    let st = stranger.my_token();
+    assert!(stranger.presence_packets(T0).len() == 1);
+    deliver(&mut alice, &stranger.presence_packets(T0 + 1), T0 + 1);
+    assert_eq!(presence_of(&alice, &st, T0 + 2), Presence::Offline);
+    let _ = bt;
+}

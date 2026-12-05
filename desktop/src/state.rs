@@ -7,9 +7,14 @@
 //! <data dir>/vault.pipvault   engine state (keys, contacts, messages)
 //! <data dir>/mesh.pipvault    packets we carry for others
 //! <data dir>/files/<id>.bin   attachments
+//! <data dir>/guard.pipvault   panic password check (random if none is set)
 //! <data dir>/config.json      non-secret switches (LAN on/off, Tor on/off)
 //! <data dir>/tor/             Tor state (onion service key, directory cache)
 //! ```
+//!
+//! `guard.pipvault` always exists and always costs one Argon2 run to check,
+//! so whether a panic password is set cannot be told from the files or from
+//! how long unlocking takes.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,6 +33,29 @@ use tokio::sync::{Mutex, mpsc};
 pub const EVENT_CHANNEL: &str = "pippop://event";
 pub const STATUS_CHANNEL: &str = "pippop://status";
 pub const REMOVED_CHANNEL: &str = "pippop://removed";
+
+/// Written when "delete everything" ran while Tor was running and its folder
+/// (with the old onion key) could not be removed yet.
+/// Lives inside the Tor folder, which is removed with it.
+pub const TOR_WIPE_MARKER: &str = "tor/reset";
+/// What the panic guard file holds when a panic password is set.
+const PANIC_MARK: &[u8; 16] = b"pippop-panic-v1\0";
+/// Shorter than `PRESENCE_TTL_SECS`, so a dot stays green while we are on.
+const PRESENCE_EVERY_SECS: u64 = 240;
+const BACKUP_FORMAT: &str = "pippop-backup";
+const BACKUP_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct Backup {
+    format: String,
+    version: u32,
+    created_at: u64,
+    /// Engine state (keys, contacts, groups, messages), base64.
+    engine: String,
+    /// Attachment id → contents, base64. Empty when files were left out.
+    #[serde(default)]
+    files: std::collections::BTreeMap<String, String>,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Config {
@@ -97,6 +125,8 @@ pub struct Shared {
     /// Our link nonce while Tor links are allowed; `None` turns incoming
     /// onion connections away (Tor switched off or app locked).
     pub tor_accepting: std::sync::Mutex<Option<crate::net::Nonce>>,
+    /// When we last told our contacts our status (0 = announce soon).
+    pub presence_sent: AtomicU64,
 }
 
 pub type Sends = Vec<(PeerId, MeshMessage)>;
@@ -107,7 +137,7 @@ impl Shared {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        Arc::new(Self {
+        let shared = Arc::new(Self {
             app,
             data_dir,
             node: Mutex::new(None),
@@ -122,7 +152,23 @@ impl Shared {
             shutdown: tokio::sync::watch::channel(0).0,
             tor: Mutex::new(None),
             tor_accepting: std::sync::Mutex::new(None),
-        })
+            presence_sent: AtomicU64::new(0),
+        });
+        if !shared.guard_path().exists() {
+            let _ = shared.write_decoy_guard();
+        }
+        shared
+    }
+
+    fn guard_path(&self) -> PathBuf {
+        self.data_dir.join("guard.pipvault")
+    }
+
+    fn write_decoy_guard(&self) -> Result<(), String> {
+        std::fs::create_dir_all(&self.data_dir).map_err(|e| e.to_string())?;
+        let blob = pippop_core::vault::decoy(PANIC_MARK.len(), KdfParams::DEFAULT)
+            .map_err(|e| e.to_string())?;
+        write_atomic(&self.guard_path(), &blob).map_err(|e| e.to_string())
     }
 
     pub fn vault_path(&self) -> PathBuf {
@@ -155,9 +201,13 @@ impl Shared {
         if self.has_account() {
             return Err("Bu cihazda zaten bir hesap var.".into());
         }
+        self.install(Engine::new(), passphrase).await
+    }
+
+    async fn install(&self, engine: Engine, passphrase: &str) -> Result<(), String> {
         let key = VaultKey::create(passphrase, KdfParams::DEFAULT).map_err(|e| e.to_string())?;
         let node = Node {
-            engine: Engine::new(),
+            engine,
             router: Router::new(RouterConfig::default()),
             key,
             dirty: true,
@@ -167,15 +217,42 @@ impl Shared {
         Ok(())
     }
 
-    pub async fn unlock(&self, passphrase: &str) -> Result<(), String> {
+    /// Checks `passphrase` against the vault (slow: Argon2).
+    pub async fn check_password(
+        &self,
+        passphrase: &str,
+    ) -> Result<(VaultKey, zeroize::Zeroizing<Vec<u8>>), String> {
         let file = std::fs::read(self.vault_path()).map_err(|e| e.to_string())?;
         let passphrase = passphrase.to_owned();
         // Argon2 is deliberately slow; keep it off the async workers.
-        let (key, plain) =
-            tokio::task::spawn_blocking(move || VaultKey::unlock(&passphrase, &file))
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|_| "Parola yanlış.".to_string())?;
+        tokio::task::spawn_blocking(move || VaultKey::unlock(&passphrase, &file))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|_| "Parola yanlış.".to_string())
+    }
+
+    /// Unlock with the account password. The panic password instead wipes
+    /// everything and opens a new, empty account with it, without a word.
+    pub async fn unlock(&self, passphrase: &str) -> Result<(), String> {
+        let vault = std::fs::read(self.vault_path()).map_err(|e| e.to_string())?;
+        let guard = std::fs::read(self.guard_path()).unwrap_or_default();
+        // Both checks always run, side by side, so the time is the same
+        // whether or not a panic password is set.
+        let (p1, p2) = (passphrase.to_owned(), passphrase.to_owned());
+        let real = tokio::task::spawn_blocking(move || VaultKey::unlock(&p1, &vault));
+        let panic = tokio::task::spawn_blocking(move || {
+            VaultKey::unlock(&p2, &guard).is_ok_and(|(_, plain)| plain.as_slice() == PANIC_MARK)
+        });
+        let real = real.await.map_err(|e| e.to_string())?;
+        let panic = panic.await.map_err(|e| e.to_string())?;
+        let (key, plain) = match real {
+            Ok(r) => r,
+            Err(_) if panic => {
+                self.wipe().await;
+                return self.create_account(passphrase).await;
+            }
+            Err(_) => return Err("Parola yanlış.".into()),
+        };
         let engine = Engine::import_state(&plain).map_err(|e| e.to_string())?;
         let mut router = Router::new(RouterConfig::default());
         if let Ok(mesh) = std::fs::read(self.mesh_path())
@@ -238,6 +315,157 @@ impl Shared {
             seq: st.seq + 1,
             ..Default::default()
         };
+    }
+
+    // ───────────────────────── panic & wipe ─────────────────────────
+
+    /// Set the panic password (`Some`) or remove it (`None`).
+    pub fn set_panic(&self, panic: Option<&str>) -> Result<(), String> {
+        match panic {
+            Some(p) => {
+                let key = VaultKey::create(p, KdfParams::DEFAULT).map_err(|e| e.to_string())?;
+                let blob = key.seal(PANIC_MARK).map_err(|e| e.to_string())?;
+                write_atomic(&self.guard_path(), &blob).map_err(|e| e.to_string())
+            }
+            None => self.write_decoy_guard(),
+        }
+    }
+
+    /// Delete every trace of the account on this device. Afterwards the
+    /// device looks like PipPop was just installed.
+    pub async fn wipe(&self) {
+        self.stop_network();
+        *self.node.lock().await = None;
+        for path in [self.vault_path(), self.mesh_path()] {
+            // Overwrite before deleting (best effort; SSDs may keep copies).
+            if let Ok(meta) = std::fs::metadata(&path) {
+                let mut noise = vec![0u8; meta.len() as usize];
+                let _ = pippop_core::util::fill_random(&mut noise);
+                let _ = std::fs::write(&path, &noise);
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+        let _ = std::fs::remove_dir_all(self.files_dir());
+        let _ = std::fs::remove_file(self.data_dir.join("config.json"));
+        *self.config.lock().unwrap() = Config::default();
+        if self.tor.lock().await.is_some() {
+            // Tor is running in this process and holds its folder; it is
+            // removed on the next start, and Tor stays off until then.
+            // The onion key can go right away.
+            let _ = std::fs::remove_dir_all(self.data_dir.join("tor/state/keystore"));
+            let _ = std::fs::write(self.data_dir.join(TOR_WIPE_MARKER), b"");
+        } else {
+            let _ = std::fs::remove_dir_all(self.data_dir.join("tor"));
+        }
+        let _ = self.write_decoy_guard();
+        let mut st = self.status.lock().unwrap();
+        *st = NetStatus {
+            tor: "off".into(),
+            seq: st.seq + 1,
+            ..Default::default()
+        };
+    }
+
+    /// Tor must not start again in this process after a wipe: it would
+    /// still use the old onion address.
+    pub fn tor_blocked_until_restart(&self) -> bool {
+        // In a fresh process the marker only means "clean up first", which
+        // starting Tor does.
+        let running = self.tor.try_lock().map(|t| t.is_some()).unwrap_or(true);
+        running && self.data_dir.join(TOR_WIPE_MARKER).exists()
+    }
+
+    // ─────────────────────── backup & restore ───────────────────────
+
+    /// The whole account, sealed with a separate backup password.
+    pub fn export_backup(
+        &self,
+        node: &Node,
+        backup_password: &str,
+        include_files: bool,
+    ) -> Result<Vec<u8>, String> {
+        let mut files = std::collections::BTreeMap::new();
+        if include_files && let Ok(dir) = std::fs::read_dir(self.files_dir()) {
+            for entry in dir.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if let Some(id) = name.strip_suffix(".bin")
+                    && let Some(data) = self.load_file(node, id)
+                {
+                    files.insert(id.to_owned(), pippop_core::util::b64_encode(&data));
+                }
+            }
+        }
+        let state = node.engine.export_state();
+        let backup = zeroize::Zeroizing::new(
+            serde_json::to_vec(&Backup {
+                format: BACKUP_FORMAT.into(),
+                version: BACKUP_VERSION,
+                created_at: unix_now(),
+                engine: pippop_core::util::b64_encode(&state),
+                files,
+            })
+            .map_err(|e| e.to_string())?,
+        );
+        let key =
+            VaultKey::create(backup_password, KdfParams::DEFAULT).map_err(|e| e.to_string())?;
+        key.seal(&backup).map_err(|e| e.to_string())
+    }
+
+    /// Restore a backup on a device without an account. Old encrypted
+    /// sessions are replaced with new ones (reusing them would be unsafe),
+    /// and contacts and groups are told so automatically.
+    pub async fn restore_backup(
+        &self,
+        file: Vec<u8>,
+        backup_password: &str,
+        passphrase: &str,
+    ) -> Result<(), String> {
+        if self.has_account() {
+            return Err("Bu cihazda zaten bir hesap var.".into());
+        }
+        let pw = backup_password.to_owned();
+        let (_, plain) = tokio::task::spawn_blocking(move || VaultKey::unlock(&pw, &file))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|_| "Yedek parolası yanlış veya dosya bir PipPop yedeği değil.".to_string())?;
+        let backup: Backup = serde_json::from_slice(&plain)
+            .ok()
+            .filter(|b: &Backup| b.format == BACKUP_FORMAT && b.version == BACKUP_VERSION)
+            .ok_or("Yedek dosyası okunamadı.")?;
+        let state = zeroize::Zeroizing::new(
+            pippop_core::util::b64_decode(&backup.engine).map_err(|_| "Yedek dosyası bozuk.")?,
+        );
+        let mut engine = Engine::import_state(&state).map_err(|_| "Yedek dosyası bozuk.")?;
+        let now = unix_now();
+        let packets = engine.restore_reset(now);
+        let key = VaultKey::create(passphrase, KdfParams::DEFAULT).map_err(|e| e.to_string())?;
+        let mut node = Node {
+            engine,
+            router: Router::new(RouterConfig::default()),
+            key,
+            dirty: true,
+        };
+        for (id, data) in &backup.files {
+            if let Ok(data) = pippop_core::util::b64_decode(data) {
+                self.store_file(&node, id, &data);
+            }
+        }
+        // Queued until the first neighbour connects.
+        Self::originate(&mut node, packets, &mut Vec::new());
+        self.save(&node)?;
+        *self.node.lock().await = Some(node);
+        Ok(())
+    }
+
+    /// The same identity from the 24 recovery words: same token, same Tor
+    /// address. Contacts and messages are not in the words.
+    pub async fn restore_words(&self, words: &str, passphrase: &str) -> Result<(), String> {
+        if self.has_account() {
+            return Err("Bu cihazda zaten bir hesap var.".into());
+        }
+        let engine = Engine::from_recovery_words(words)
+            .map_err(|_| "Kurtarma kelimeleri geçersiz. 24 kelimeyi sırasıyla yaz.".to_string())?;
+        self.install(engine, passphrase).await
     }
 
     // ─────────────────────────── attachments ───────────────────────────
@@ -414,6 +642,17 @@ impl Shared {
         if !removed.is_empty() {
             self.remove_files(&removed);
             let _ = self.app.emit(REMOVED_CHANNEL, &removed);
+        }
+        // Status dots: announce ours a bit more often than they expire.
+        let last = self.presence_sent.load(Ordering::Relaxed);
+        if now.saturating_sub(last) >= PRESENCE_EVERY_SECS {
+            let mut sends = Vec::new();
+            if let Some(node) = self.node.lock().await.as_mut() {
+                let packets = node.engine.presence_packets(now);
+                Self::originate(node, packets, &mut sends);
+                self.presence_sent.store(now, Ordering::Relaxed);
+            }
+            self.dispatch(sends);
         }
         self.save_if_dirty().await;
     }

@@ -20,15 +20,21 @@
 //! It contains the public keys and a signature, nothing else: no name, no
 //! phone number, no device id.
 
+use hkdf::Hkdf;
 use hpke::kem::XWing;
 use hpke::{Deserializable, Kem, Serializable};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use vodozemac::olm::{Account, AccountPickle};
 use vodozemac::{Curve25519PublicKey, Ed25519PublicKey, Ed25519Signature};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::util::{b64_decode, b64_encode, crockford_base32, sha256};
+use crate::util::{b64_decode, b64_encode, crockford_base32, random_array, sha256};
+
+/// Number of recovery words (BIP-39, 256-bit seed).
+pub const RECOVERY_WORDS: usize = 24;
+const SEED_SALT: &[u8] = b"PipPop/identity-seed/v1";
 
 pub type InboxKem = XWing;
 pub type InboxSecretKey = <InboxKem as Kem>::PrivateKey;
@@ -180,6 +186,10 @@ impl ContactCard {
 
 /// The private half: lives only on this device, inside the encrypted vault.
 pub struct Identity {
+    /// Every key below is derived from this seed, so the 24 recovery words
+    /// bring back the same token (and Tor address) on a new installation.
+    /// `None` only for accounts created before recovery words existed.
+    seed: Option<Zeroizing<[u8; 32]>>,
     pub(crate) account: Account,
     inbox_secret: InboxSecretKey,
     inbox_public: InboxPublicKey,
@@ -194,17 +204,95 @@ pub struct IdentityState {
     inbox_secret: Zeroizing<Vec<u8>>,
     #[serde(default)]
     onion: Option<String>,
+    #[serde(default)]
+    seed: Option<Zeroizing<Vec<u8>>>,
+}
+
+/// Expands the identity seed into an independent 32-byte key for `purpose`.
+fn derive(seed: &[u8; 32], purpose: &str) -> Zeroizing<[u8; 32]> {
+    let mut out = Zeroizing::new([0u8; 32]);
+    Hkdf::<Sha256>::new(Some(SEED_SALT), seed)
+        .expand(purpose.as_bytes(), out.as_mut_slice())
+        .expect("32 bytes is a valid HKDF output length");
+    out
+}
+
+/// Builds a vodozemac account whose keys are fixed by `seed`.
+///
+/// vodozemac only creates random accounts, but restores any account from its
+/// pickle; so we write the pickle ourselves. The format is pinned by a test
+/// (`seed_account_matches_vodozemac_format`), which fails loudly if a future
+/// vodozemac version changes it.
+fn account_from_seed(seed: &[u8; 32]) -> Account {
+    let signing = derive(seed, "olm-ed25519");
+    let identity = derive(seed, "olm-curve25519");
+    let fallback = derive(seed, "olm-fallback");
+    let pickle = Zeroizing::new(
+        serde_json::json!({
+            "signing_key": { "Normal": signing.as_slice() },
+            "diffie_hellman_key": identity.as_slice(),
+            "one_time_keys": { "next_key_id": 0, "public_keys": {}, "private_keys": {} },
+            "fallback_keys": {
+                "key_id": 1,
+                "fallback_key": { "key_id": 0, "key": fallback.as_slice(), "published": false },
+                "previous_fallback_key": null
+            }
+        })
+        .to_string(),
+    );
+    let pickle: AccountPickle =
+        serde_json::from_str(&pickle).expect("account pickle format matches vodozemac");
+    Account::from_pickle(pickle)
+}
+
+/// Turns 24 recovery words back into the identity seed.
+pub fn seed_from_words(words: &str) -> Result<Zeroizing<[u8; 32]>> {
+    let normalized = words
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mnemonic =
+        bip39::Mnemonic::parse_normalized(&normalized).map_err(|_| Error::InvalidWords)?;
+    let entropy = Zeroizing::new(mnemonic.to_entropy());
+    let seed: [u8; 32] = entropy
+        .as_slice()
+        .try_into()
+        .map_err(|_| Error::InvalidWords)?;
+    Ok(Zeroizing::new(seed))
 }
 
 impl Identity {
     /// Create a brand-new anonymous identity. Asks for no information at all.
     pub fn generate() -> Self {
-        let mut account = Account::new();
-        // Never marked as "published": that flag only matters for Matrix-style
-        // key servers, and `fallback_key()` only returns unpublished keys.
-        account.generate_fallback_key();
-        let (inbox_secret, inbox_public) = InboxKem::gen_keypair();
-        Self::assemble(account, inbox_secret, inbox_public, None)
+        let seed = Zeroizing::new(random_array::<32>().expect("operating system RNG"));
+        Self::from_seed(&seed)
+    }
+
+    /// Recreate the identity belonging to `seed` (from recovery words).
+    pub fn from_seed(seed: &[u8; 32]) -> Self {
+        // The fallback key is never marked as "published": that flag only
+        // matters for Matrix-style key servers, and `fallback_key()` only
+        // returns unpublished keys.
+        let account = account_from_seed(seed);
+        let (inbox_secret, inbox_public) =
+            InboxKem::derive_keypair(derive(seed, "inbox-xwing").as_slice());
+        let mut id = Self::assemble(account, inbox_secret, inbox_public, None);
+        id.seed = Some(Zeroizing::new(*seed));
+        id
+    }
+
+    /// The 24 recovery words, if this identity has a seed.
+    pub fn recovery_words(&self) -> Option<Zeroizing<String>> {
+        let seed = self.seed.as_ref()?;
+        let mnemonic = bip39::Mnemonic::from_entropy(seed.as_slice()).ok()?;
+        Some(Zeroizing::new(mnemonic.to_string()))
+    }
+
+    /// Secret key for our Tor onion service, derived from the seed so the
+    /// address survives a restore.
+    pub fn onion_secret(&self) -> Option<Zeroizing<[u8; 32]>> {
+        self.seed.as_ref().map(|s| derive(s, "tor-onion-ed25519"))
     }
 
     fn assemble(
@@ -233,6 +321,7 @@ impl Identity {
         };
         card.signature = account.sign(card.signed_bytes()).to_bytes().to_vec();
         Self {
+            seed: None,
             account,
             inbox_secret,
             inbox_public,
@@ -247,12 +336,13 @@ impl Identity {
             return Err(Error::InvalidCard);
         }
         let account = std::mem::replace(&mut self.account, Account::new());
-        let rebuilt = Self::assemble(
+        let mut rebuilt = Self::assemble(
             account,
             self.inbox_secret.clone(),
             self.inbox_public.clone(),
             onion,
         );
+        rebuilt.seed = self.seed.take();
         *self = rebuilt;
         Ok(())
     }
@@ -282,6 +372,7 @@ impl Identity {
             account: self.account.pickle(),
             inbox_secret: Zeroizing::new(self.inbox_secret.to_bytes().to_vec()),
             onion: self.onion.clone(),
+            seed: self.seed.as_ref().map(|s| Zeroizing::new(s.to_vec())),
         }
     }
 
@@ -290,12 +381,14 @@ impl Identity {
         let inbox_secret =
             InboxSecretKey::from_bytes(&state.inbox_secret).map_err(|_| Error::Vault)?;
         let inbox_public = InboxKem::sk_to_pk(&inbox_secret);
-        Ok(Self::assemble(
-            account,
-            inbox_secret,
-            inbox_public,
-            state.onion,
-        ))
+        let mut id = Self::assemble(account, inbox_secret, inbox_public, state.onion);
+        id.seed = match state.seed {
+            Some(bytes) => Some(Zeroizing::new(
+                bytes.as_slice().try_into().map_err(|_| Error::Vault)?,
+            )),
+            None => None,
+        };
+        Ok(id)
     }
 }
 
@@ -351,5 +444,70 @@ mod tests {
         let json = serde_json::to_vec(&id.to_state()).unwrap();
         let restored = Identity::from_state(serde_json::from_slice(&json).unwrap()).unwrap();
         assert_eq!(restored.card(), id.card());
+    }
+
+    #[test]
+    fn seed_account_matches_vodozemac_format() {
+        // If vodozemac ever changes its pickle layout, this catches it: the
+        // keys we put in must be the keys the account reports.
+        let seed = [7u8; 32];
+        let account = account_from_seed(&seed);
+        let expected_dh =
+            vodozemac::Curve25519SecretKey::from_slice(&derive(&seed, "olm-curve25519"));
+        assert_eq!(
+            account.curve25519_key(),
+            vodozemac::Curve25519PublicKey::from(&expected_dh)
+        );
+        let fallback = account.fallback_key();
+        assert_eq!(fallback.len(), 1, "an unpublished fallback key is present");
+        let expected_fb =
+            vodozemac::Curve25519SecretKey::from_slice(&derive(&seed, "olm-fallback"));
+        assert_eq!(
+            *fallback.values().next().unwrap(),
+            vodozemac::Curve25519PublicKey::from(&expected_fb)
+        );
+    }
+
+    #[test]
+    fn recovery_words_restore_the_same_identity() {
+        let id = Identity::generate();
+        let words = id.recovery_words().expect("new identities have words");
+        assert_eq!(words.split_whitespace().count(), RECOVERY_WORDS);
+
+        // Users may type extra spaces or capital letters.
+        let typed = format!("  {}  ", words.to_uppercase().replace(' ', "   "));
+        let seed = seed_from_words(&typed).unwrap();
+        let restored = Identity::from_seed(&seed);
+        assert_eq!(restored.token(), id.token());
+        assert_eq!(restored.card(), id.card());
+        assert_eq!(
+            *restored.onion_secret().unwrap(),
+            *id.onion_secret().unwrap()
+        );
+
+        // A different seed is a different person.
+        assert_ne!(Identity::generate().token(), id.token());
+    }
+
+    #[test]
+    fn bad_recovery_words_are_rejected() {
+        assert!(seed_from_words("merhaba dünya").is_err());
+        // Right words, wrong checksum (a typo in the last word).
+        let all_abandon = vec!["abandon"; 24].join(" ");
+        assert!(seed_from_words(&all_abandon).is_err());
+        // The valid all-zero phrase ends in "art".
+        let valid = format!("{} art", vec!["abandon"; 23].join(" "));
+        assert_eq!(*seed_from_words(&valid).unwrap(), [0u8; 32]);
+        // Too few words.
+        assert!(seed_from_words(&["abandon"; 12].join(" ")).is_err());
+    }
+
+    #[test]
+    fn seed_survives_vault_state_and_onion_change() {
+        let mut id = Identity::generate();
+        let words = id.recovery_words().unwrap();
+        id.set_onion(Some("a".repeat(56) + ".onion")).ok();
+        let back = Identity::from_state(id.to_state()).unwrap();
+        assert_eq!(back.recovery_words().unwrap(), words);
     }
 }

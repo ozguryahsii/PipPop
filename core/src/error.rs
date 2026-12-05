@@ -32,6 +32,8 @@ pub enum Error {
     Attachment,
     #[error("unsupported or corrupted image")]
     Image,
+    #[error("recovery words are not valid")]
+    InvalidWords,
     #[error("random number generator failure")]
     Rng,
 }

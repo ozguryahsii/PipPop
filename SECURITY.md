@@ -11,7 +11,7 @@ Bir açık bulursanız lütfen herkese açık issue açmayın. GitHub'daki
 |---|---|
 | Bağımsız (üçüncü taraf) denetim | **Yapılmadı.** |
 | İç inceleme | Yapıldı (Aralık 2026). Bulgular aşağıda. |
-| Otomatik testler | Her gönderimde Windows/macOS/Linux'ta 43 test + mesh simülasyonu. |
+| Otomatik testler | Her gönderimde Windows/macOS/Linux'ta 54 test + mesh simülasyonu. |
 
 Bir yazılımın kendi geliştiricisinin incelemesi bağımsız denetim yerine
 geçmez. Gerçek denetim için önerilen yol:
@@ -44,6 +44,17 @@ Denetimde öncelik sırası: `core/src/envelope.rs`, `core/src/engine.rs`
   karşılaştırılırsa araya girme (MITM) anlaşılır.
 - **Spam / ağı doldurma:** İş kanıtı, bağlantı başına hız sınırı, depo payı,
   bağlantı sayısı sınırı.
+- **Yedek dosyası:** Kasa ile aynı şifreleme (Argon2id + XChaCha20-Poly1305),
+  ayrı bir yedek parolasıyla. Dosyayı ele geçiren, parolayı tahmin etmek
+  zorundadır.
+- **Zorla açtırma (panik parolası):** Panik parolası girilince veriler
+  sessizce silinir ve boş bir hesap açılır. `guard.pipvault` dosyası her
+  zaman vardır ve her zaman bir Argon2 çalıştırır; panik parolası ayarlı
+  değilse rastgele veridir. Böylece panik parolasının var olup olmadığı
+  dosyalardan veya açılış süresinden anlaşılmaz.
+- **Durum bilgisi:** Yalnızca kabul edilmiş kişilere, birebir şifreli mesaj
+  olarak gider (10 dakika geçerli). Görünmez modda "çevrimdışı" gönderilir,
+  okundu bilgisi gitmez.
 
 ### Korunmayan
 
@@ -57,6 +68,18 @@ Denetimde öncelik sırası: `core/src/envelope.rs`, `core/src/engine.rs`
   olduğunu yayın paketlerinden görebilir (kim olduğunu değil).
 - **Çok güçlü küresel gözlemci:** Tor'un genel sınırları geçerlidir
   (uçtan uca zamanlama analizi).
+- **Kurtarma kelimeleri** tüm kimliktir. Kelimeleri gören biri token'ınızı
+  ve Tor adresinizi alıp sizin yerinize mesaj alabilir/gönderebilir.
+- **Silme sonrası izler:** Dosyaların üstüne rastgele veri yazılır, ama
+  SSD'ler ve işletim sistemi (takas, gölge kopya, Time Machine) eski
+  kopyaları tutabilir. Tam disk şifrelemesi önerilir. Uygulama o oturumda
+  Tor'u zaten başlatmışsa eski Tor klasörü bir sonraki açılışta silinir
+  (onion anahtarı hemen silinir).
+- **Panik parolasını bilen saldırgan:** PipPop'u tanıyan biri, boş bir
+  hesabın panik silmesi olabileceğinden şüphelenebilir. Panik parolası
+  silmeyi gizler, silmenin olabileceği ihtimalini gizlemez.
+- **Durum ve trafik:** Görünmez mod kişilerinizden gizler; yerel ağdaki
+  veya Tor'daki trafiğiniz (içeriği değil) yine görülebilir.
 - **Kartın paylaşıldığı kanal:** Kartı güvenmediğiniz bir kanaldan
   gönderirseniz, token karşılaştırması yapılmadıkça MITM mümkündür.
 
@@ -85,3 +108,6 @@ Denetimde öncelik sırası: `core/src/envelope.rs`, `core/src/engine.rs`
 | 8 | Yerel ağda sahte beacon ile rastgele adrese bağlantı denetilebilir | Kabul edildi (düşük): yalnızca 24 baytlık el sıkışma gönderilir |
 | 9 | Ayar değişince Tor yeniden başlatılamıyordu (eski örnek kilidi bırakmıyordu); iptal edilen bağlanma "hazır" görünüyordu | Düzeltildi: oturum boyunca tek Tor örneği, ayarlar yerinde uygulanıyor, durum Arti'nin gerçek ilerlemesinden okunuyor |
 | 10 | Kod imzası yok (kurulum dosyaları) | Açık: Apple Developer ID ve Windows kod imzalama sertifikası gerekli |
+| 11 | Yedekten dönen cihaz eski Olm/Megolm oturumunu sürdürürse mesaj anahtarı tekrar kullanılabilirdi | Tasarımla önlendi: geri yüklemede her kişiyle yeni oturum, her grupta yeni anahtar; kişiler bunu otomatik uygular (test edildi) |
+| 12 | Panik parolası, hesap parolasından daha hızlı/yavaş yanıt verirse varlığı anlaşılırdı | Önlendi: iki Argon2 kontrolü her zaman paralel çalışır, koruma dosyası her zaman var |
+| 13 | Durum yanıtlarının iki cihaz arasında sonsuz döngüye girmesi | Önlendi: her taraf ilk duyduğu duruma yalnızca bir kez yanıt verir (test edildi) |

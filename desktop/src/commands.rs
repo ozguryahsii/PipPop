@@ -7,7 +7,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pippop_core::engine::{ContactInfo, GroupInfo};
 use pippop_core::util::unix_now;
-use pippop_core::{Conversation, ConversationSummary, Error, StoredMessage, Token};
+use pippop_core::{Conversation, ConversationSummary, Error, MyPresence, StoredMessage, Token};
 use qrcode::render::svg;
 use qrcode::{EcLevel, QrCode};
 use serde::Serialize;
@@ -57,6 +57,7 @@ pub struct Status {
     has_account: bool,
     unlocked: bool,
     token: Option<String>,
+    presence: Option<MyPresence>,
     net: NetStatus,
     config: Config,
 }
@@ -68,6 +69,7 @@ pub async fn status(state: S<'_>) -> R<Status> {
         has_account: state.has_account(),
         unlocked: guard.is_some(),
         token: guard.as_ref().map(|n| n.engine.my_token().to_string()),
+        presence: guard.as_ref().map(|n| n.engine.settings.presence),
         net: state.status.lock().unwrap().clone(),
         config: state.config.lock().unwrap().clone(),
     })
@@ -128,18 +130,28 @@ pub async fn profile(state: S<'_>) -> R<Profile> {
 
 #[tauri::command]
 pub async fn contacts(state: S<'_>) -> R<Vec<ContactInfo>> {
-    with_node(&state, |_, node, _| Ok(node.engine.contacts())).await
+    with_node(&state, |_, node, _| Ok(node.engine.contacts(unix_now()))).await
 }
 
 #[tauri::command]
 pub async fn add_contact(state: S<'_>, card: String, nickname: String) -> R<String> {
-    with_node(&state, |_, node, _| {
+    let token = with_node(&state, |_, node, _| {
         node.engine
             .add_contact(&card, &nickname, unix_now())
             .map(|t| t.to_string())
             .map_err(tr)
     })
-    .await
+    .await?;
+    announce_soon(&state);
+    Ok(token)
+}
+
+/// A new accepted contact should see our status dot without waiting for
+/// the next round.
+fn announce_soon(state: &Shared) {
+    state
+        .presence_sent
+        .store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn token(s: &str) -> Token {
@@ -173,6 +185,9 @@ pub async fn contact_action(
     })
     .await?;
     state.remove_files(&removed);
+    if action == "accept" {
+        announce_soon(&state);
+    }
     Ok(())
 }
 
@@ -409,4 +424,114 @@ pub async fn set_config(
 #[tauri::command]
 pub async fn receipts_enabled(state: S<'_>) -> R<bool> {
     with_node(&state, |_, node, _| Ok(node.engine.settings.send_receipts)).await
+}
+
+#[tauri::command]
+pub async fn set_presence(state: S<'_>, presence: MyPresence) -> R<()> {
+    with_node(&state, |_, node, sends| {
+        let packets = node.engine.set_presence(presence, unix_now());
+        Shared::originate(node, packets, sends);
+        Ok(())
+    })
+    .await?;
+    state
+        .presence_sent
+        .store(unix_now(), std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+fn check_new_password(p: &str) -> R<()> {
+    if p.chars().count() < 8 {
+        return Err("Parola en az 8 karakter olmalı.".into());
+    }
+    Ok(())
+}
+
+/// Write an encrypted backup of the whole account to `dest`.
+#[tauri::command]
+pub async fn export_backup(
+    state: S<'_>,
+    dest: String,
+    backup_password: String,
+    include_files: bool,
+) -> R<()> {
+    check_new_password(&backup_password)?;
+    // Argon2 runs inside; fine to hold the node briefly while saving.
+    let blob = {
+        let guard = state.node.lock().await;
+        let node = guard.as_ref().ok_or("Uygulama kilitli.")?;
+        state.export_backup(node, &backup_password, include_files)?
+    };
+    tokio::fs::write(dest, blob)
+        .await
+        .map_err(|_| "Yedek dosyası yazılamadı.".to_string())
+}
+
+#[tauri::command]
+pub async fn restore_backup(
+    state: S<'_>,
+    path: String,
+    backup_password: String,
+    passphrase: String,
+) -> R<()> {
+    check_new_password(&passphrase)?;
+    let file = tokio::fs::read(path)
+        .await
+        .map_err(|_| "Yedek dosyası okunamadı.".to_string())?;
+    state
+        .restore_backup(file, &backup_password, &passphrase)
+        .await?;
+    crate::start_network(state.inner().clone());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn restore_words(state: S<'_>, words: String, passphrase: String) -> R<()> {
+    check_new_password(&passphrase)?;
+    state.restore_words(&words, &passphrase).await?;
+    crate::start_network(state.inner().clone());
+    Ok(())
+}
+
+/// The 24 recovery words; asks for the account password first.
+#[tauri::command]
+pub async fn recovery_words(state: S<'_>, passphrase: String) -> R<String> {
+    state.check_password(&passphrase).await?;
+    with_node(&state, |_, node, _| {
+        node.engine
+            .recovery_words()
+            .map(|w| w.to_string())
+            .ok_or_else(|| {
+                "Bu hesap kurtarma kelimeleri çıkmadan önce oluşturuldu. Şifreli yedek kullan."
+                    .into()
+            })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_panic_password(state: S<'_>, passphrase: String, panic: String) -> R<()> {
+    check_new_password(&panic)?;
+    if panic == passphrase {
+        return Err("Panik parolası hesap parolasından farklı olmalı.".into());
+    }
+    state.check_password(&passphrase).await?;
+    let shared = state.inner().clone();
+    tokio::task::spawn_blocking(move || shared.set_panic(Some(&panic)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn clear_panic_password(state: S<'_>, passphrase: String) -> R<()> {
+    state.check_password(&passphrase).await?;
+    state.set_panic(None)
+}
+
+/// "Delete everything": asks for the account password, wipes, restarts.
+#[tauri::command]
+pub async fn wipe_everything(app: tauri::AppHandle, state: S<'_>, passphrase: String) -> R<()> {
+    state.check_password(&passphrase).await?;
+    state.wipe().await;
+    app.restart();
 }

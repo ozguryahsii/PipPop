@@ -23,7 +23,10 @@ pub fn start_network(shared: Arc<Shared>) {
             nonce,
         )));
     }
-    if cfg.tor {
+    shared
+        .presence_sent
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    if cfg.tor && !shared.tor_blocked_until_restart() {
         tasks.push(tauri::async_runtime::spawn(net::tor::run(
             shared.clone(),
             nonce,
@@ -103,6 +106,14 @@ fn main() {
             commands::clear_conversation,
             commands::set_config,
             commands::receipts_enabled,
+            commands::set_presence,
+            commands::export_backup,
+            commands::restore_backup,
+            commands::restore_words,
+            commands::recovery_words,
+            commands::set_panic_password,
+            commands::clear_panic_password,
+            commands::wipe_everything,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PipPop");

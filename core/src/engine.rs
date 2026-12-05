@@ -33,6 +33,8 @@ const MAX_PENDING: usize = 1000;
 /// About 12 MB of chunks that arrived before their manifest.
 const MAX_ORPHAN_CHUNKS: usize = 400;
 const STATE_VERSION: u32 = 1;
+/// How long a contact counts as online after their last presence message.
+pub const PRESENCE_TTL_SECS: u64 = 10 * 60;
 
 // ───────────────────────────── public types ─────────────────────────────
 
@@ -68,6 +70,8 @@ pub struct ContactInfo {
     pub nickname: String,
     pub status: ContactStatus,
     pub card: String,
+    /// Their status dot (only accepted contacts share it).
+    pub presence: Presence,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -149,6 +153,11 @@ pub enum Event {
     ContactUpdated {
         token: Token,
     },
+    /// A contact's status dot changed.
+    PresenceChanged {
+        token: Token,
+        presence: Presence,
+    },
     Message(StoredMessage),
     Delivered {
         conversation: Conversation,
@@ -192,14 +201,29 @@ pub struct Outcome {
 pub struct Settings {
     /// Tell contacts when their messages arrive.
     pub send_receipts: bool,
+    /// What our contacts see as our status.
+    #[serde(default)]
+    pub presence: MyPresence,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             send_receipts: true,
+            presence: MyPresence::Online,
         }
     }
+}
+
+/// Our own status choice, like in a team chat app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MyPresence {
+    #[default]
+    Online,
+    Busy,
+    /// Contacts see us as offline and get no delivery receipts.
+    Invisible,
 }
 
 // ──────────────────────────── internal state ────────────────────────────
@@ -213,6 +237,8 @@ struct Contact {
     /// card and we can stop attaching it.
     confirmed: bool,
     added_at: u64,
+    /// Their last announced status and until when it is valid. Not saved.
+    presence: Option<(Presence, u64)>,
 }
 
 struct OutboundGroup {
@@ -300,6 +326,23 @@ impl Engine {
         Self::with_identity(Identity::generate())
     }
 
+    /// The account belonging to 24 recovery words: same token, same keys,
+    /// but no contacts, groups or history (those come from a backup file).
+    pub fn from_recovery_words(words: &str) -> Result<Self> {
+        let seed = crate::identity::seed_from_words(words)?;
+        Ok(Self::with_identity(Identity::from_seed(&seed)))
+    }
+
+    /// The 24 recovery words (`None` for accounts made before they existed).
+    pub fn recovery_words(&self) -> Option<Zeroizing<String>> {
+        self.identity.recovery_words()
+    }
+
+    /// Secret key of our Tor onion service, derived from the recovery seed.
+    pub fn onion_secret(&self) -> Option<Zeroizing<[u8; 32]>> {
+        self.identity.onion_secret()
+    }
+
     fn with_identity(identity: Identity) -> Self {
         Self {
             identity,
@@ -359,6 +402,7 @@ impl Engine {
                     sessions: Vec::new(),
                     confirmed: false,
                     added_at: now,
+                    presence: None,
                 },
             );
         }
@@ -398,7 +442,7 @@ impl Engine {
         Ok(())
     }
 
-    pub fn contacts(&self) -> Vec<ContactInfo> {
+    pub fn contacts(&self, now: u64) -> Vec<ContactInfo> {
         self.contacts
             .iter()
             .map(|(t, c)| ContactInfo {
@@ -406,6 +450,10 @@ impl Engine {
                 nickname: c.nickname.clone(),
                 status: c.status,
                 card: c.card.encode(),
+                presence: match c.presence {
+                    Some((p, until)) if now < until => p,
+                    _ => Presence::Offline,
+                },
             })
             .collect()
     }
@@ -440,6 +488,16 @@ impl Engine {
     // ──────────────────────────── sending: 1:1 ────────────────────────────
 
     fn direct_packet(&mut self, token: &Token, body: DirectBody, now: u64) -> Result<Packet> {
+        self.direct_packet_ttl(token, body, now, DEFAULT_TTL_SECS)
+    }
+
+    fn direct_packet_ttl(
+        &mut self,
+        token: &Token,
+        body: DirectBody,
+        now: u64,
+        ttl: u64,
+    ) -> Result<Packet> {
         let my_card = self.identity.card().clone();
         let contact = self.contacts.get_mut(token).ok_or(Error::UnknownContact)?;
         if contact.status == ContactStatus::Blocked {
@@ -471,12 +529,84 @@ impl Engine {
             message_type: message_type as u8,
             ciphertext,
         };
-        Self::seal_to(&contact.card, &inner, now)
+        let body = envelope::seal(&contact.card.inbox_public_key()?, &inner.to_bytes())?;
+        Ok(Packet::new(body, now, ttl))
     }
 
     fn seal_to(card: &ContactCard, inner: &Inner, now: u64) -> Result<Packet> {
         let body = envelope::seal(&card.inbox_public_key()?, &inner.to_bytes())?;
         Ok(Packet::new(body, now, DEFAULT_TTL_SECS))
+    }
+
+    // ──────────────────────────── presence ────────────────────────────
+
+    /// Change our status. Returns the announcements for our contacts.
+    pub fn set_presence(&mut self, presence: MyPresence, now: u64) -> Vec<Packet> {
+        self.settings.presence = presence;
+        self.presence_packets(now)
+    }
+
+    /// Our status for every accepted contact. Call on start-up and then
+    /// regularly (well within [`PRESENCE_TTL_SECS`]); while invisible we
+    /// say "offline", so the traffic looks the same.
+    pub fn presence_packets(&mut self, now: u64) -> Vec<Packet> {
+        let presence = match self.settings.presence {
+            MyPresence::Online => Presence::Online,
+            MyPresence::Busy => Presence::Busy,
+            MyPresence::Invisible => Presence::Offline,
+        };
+        let tokens: Vec<Token> = self
+            .contacts
+            .iter()
+            .filter(|(_, c)| c.status == ContactStatus::Accepted)
+            .map(|(t, _)| t.clone())
+            .collect();
+        tokens
+            .iter()
+            .filter_map(|t| {
+                self.direct_packet_ttl(t, DirectBody::Presence(presence), now, PRESENCE_TTL_SECS)
+                    .ok()
+            })
+            .collect()
+    }
+
+    // ──────────────────────────── restore ────────────────────────────
+
+    /// Call once after loading a backup. The backup's encryption sessions
+    /// are older than our contacts' copies, and continuing them could reuse
+    /// message keys; so we start a fresh session with every contact and a
+    /// fresh key for every group. Returns the packets that announce it.
+    pub fn restore_reset(&mut self, now: u64) -> Vec<Packet> {
+        for g in self.groups.values_mut() {
+            g.outbound = None;
+        }
+        let tokens: Vec<Token> = self
+            .contacts
+            .iter()
+            .filter(|(_, c)| matches!(c.status, ContactStatus::Accepted | ContactStatus::GroupOnly))
+            .map(|(t, _)| t.clone())
+            .collect();
+        let mut packets = Vec::new();
+        for token in tokens {
+            let contact = self.contacts.get_mut(&token).expect("listed");
+            let Ok(session) = self.identity.account.create_outbound_session(
+                SessionConfig::version_1(),
+                contact.card.identity_key(),
+                contact.card.prekey(),
+            ) else {
+                continue;
+            };
+            // Old sessions stay for decrypting late messages, but we only
+            // ever send on the new one (index 0).
+            contact.sessions.insert(0, session);
+            contact.sessions.truncate(MAX_SESSIONS_PER_CONTACT);
+            if let Ok(p) = self.direct_packet(&token, DirectBody::SessionReset, now) {
+                packets.push(p);
+            }
+        }
+        // Anything waiting for keys from before the backup will not arrive.
+        self.pending.clear();
+        packets
     }
 
     fn push_message(&mut self, m: StoredMessage) {
@@ -1390,6 +1520,56 @@ impl Engine {
                     }
                 }
             }
+            DirectBody::SessionReset => {
+                // The Olm side is already done: this message arrived on their
+                // new session, which is now first in our list. Our group keys
+                // were shared with their old installation, so rotate them; the
+                // next group message brings a fresh key they can read.
+                for group in self.groups.values_mut() {
+                    if group.state.is_member(&from) {
+                        group.outbound = None;
+                    }
+                }
+            }
+            DirectBody::Presence(presence) => {
+                let Some(contact) = self.contacts.get_mut(&token) else {
+                    return Handled::Done;
+                };
+                // Only people we accepted get to show a status.
+                if contact.status != ContactStatus::Accepted {
+                    return Handled::Done;
+                }
+                // The first status we hear from them since start-up (or
+                // since one of us accepted the other): answer at once
+                // instead of at our next round, so both dots light up
+                // together. Each side answers at most once, so it stops.
+                let answer = contact.presence.is_none();
+                let before = contact
+                    .presence
+                    .filter(|(_, until)| now < *until)
+                    .map(|(p, _)| p);
+                contact.presence = Some((presence, now + PRESENCE_TTL_SECS));
+                if before != Some(presence) {
+                    out.events.push(Event::PresenceChanged {
+                        token: token.clone(),
+                        presence,
+                    });
+                }
+                if answer && self.settings.presence != MyPresence::Invisible {
+                    let mine = match self.settings.presence {
+                        MyPresence::Busy => Presence::Busy,
+                        _ => Presence::Online,
+                    };
+                    if let Ok(p) = self.direct_packet_ttl(
+                        &token,
+                        DirectBody::Presence(mine),
+                        now,
+                        PRESENCE_TTL_SECS,
+                    ) {
+                        out.outgoing.push(p);
+                    }
+                }
+            }
         }
         Handled::Done
     }
@@ -1400,6 +1580,7 @@ impl Engine {
             .get(token)
             .is_some_and(|c| c.status == ContactStatus::Accepted);
         if self.settings.send_receipts
+            && self.settings.presence != MyPresence::Invisible
             && accepted
             && let Ok(p) = self.direct_packet(token, DirectBody::Receipt { ids: vec![id] }, now)
         {
@@ -1761,6 +1942,7 @@ impl Engine {
                     sessions: c.sessions.into_iter().map(Session::from_pickle).collect(),
                     confirmed: c.confirmed,
                     added_at: c.added_at,
+                    presence: None,
                 },
             );
         }

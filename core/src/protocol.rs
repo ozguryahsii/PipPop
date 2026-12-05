@@ -101,6 +101,23 @@ pub enum DirectBody {
     GroupLeave {
         group_id: GroupId,
     },
+    /// The sender restored their account from a backup. This message itself
+    /// starts a fresh Olm session; the receiver also rotates its group keys so
+    /// the sender can read new group messages.
+    SessionReset,
+    /// Online status shown to contacts (sent only to accepted contacts, with a
+    /// short lifetime).
+    Presence(Presence),
+}
+
+/// What a contact's status dot shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Presence {
+    Online,
+    Busy,
+    #[default]
+    Offline,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
