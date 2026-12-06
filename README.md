@@ -37,6 +37,21 @@ macOS bazen indirilen dosyayı "hasarlı" diye gösterir. O durumda Terminal'de:
 xattr -cr /Applications/PipPop.app
 ```
 
+**İndirdiğin dosyayı kontrol et (SHA-256):** Her paketin içinde
+`SHA256SUMS.txt` var; aynı değer iş akışı sayfasının özetinde de yazar.
+Kendi hesapladığın değer bununla birebir aynı olmalı, değilse kurma.
+
+```bash
+# macOS (Terminal)
+shasum -a 256 PipPop_0.5.0_universal.dmg
+```
+
+```powershell
+# Windows (PowerShell)
+Get-FileHash .\PipPop_0.5.0_x64_en-US.msi -Algorithm SHA256
+# ya da Komut İstemi: certutil -hashfile PipPop_0.5.0_x64_en-US.msi SHA256
+```
+
 ### İki kişiyle deneme
 
 1. İki bilgisayara kurun, ikisinde de parola belirleyip hesap açın.
@@ -236,8 +251,12 @@ RustCrypto [`hpke`](https://github.com/rozbb/rust-hpke) kullanılır.
 - **Hız sınırı:** Her bağlantıya bir jeton kovası (600 paket ani, 10/sn).
 - **Depo payı:** Tek bir bağlantıdan gelen paketler deponun en fazla
   ¼'ünü kaplayabilir.
-- **Bağlantı sınırı:** Aynı anda en fazla 48 bağlantı, 16 yarım el sıkışma.
-- Yabancılardan (kabul edilmemiş kişi) gelen dosyalar indirilmez.
+- **Bağlantı sınırı:** Gelen en fazla 16, giden en fazla 32 bağlantı; yerel ağ
+  ve Tor için ayrı el sıkışma kuyrukları; aynı yerel IP'den en fazla 3 bağlantı.
+- **Yabancı sınırı:** En fazla 50 açık kişi isteği (en eskisi düşer), kabul
+  edilmemiş kişi başına 20 mesaj; cevapsız istekler 30 günde silinir.
+- Yabancılardan (kabul edilmemiş kişi) ve özelden yazan grup üyelerinden
+  gelen dosyalar indirilmez.
 
 ## Kaybolan mesajlar
 
@@ -272,7 +291,8 @@ Ayrıntılı tehdit modeli: [SECURITY.md](SECURITY.md).
   kriptografidir; ileride bir saldırgan hem trafiği kaydedip hem de gelen
   kutusu anahtarını çalarsa koruma klasik seviyeye düşer.
 - Kurulum dosyaları kod-imzalı değil (yukarıdaki uyarılar).
-- Yerel ağda PipPop çalıştığınız görülebilir (kimliğiniz değil).
+- Yerel ağda PipPop çalıştığınız görülebilir (kimliğiniz değil). Güvenmediğiniz
+  ağlarda Ayarlar → Ağ → Yerel ağ'ı kapatın.
 - Bluetooth ve mobil uygulamalar henüz yok.
 - Aynı hesap aynı anda yalnızca bir cihazda kullanılmalı. Yedeği ikinci
   bir cihaza yükleyip ikisini birden kullanmak mesajların bölünmesine yol
@@ -286,11 +306,12 @@ Ayrıntılı tehdit modeli: [SECURITY.md](SECURITY.md).
 
 Her sürüm git'te `vX.Y.Z` etiketiyle işaretlenir (`git tag`). Kurulum
 dosyalarının ve indirilen paketlerin adında sürüm yazar
-(ör. `PipPop-0.4.0-windows-msi` → `PipPop_0.4.0_x64_en-US.msi`). Uygulama
+(ör. `PipPop-0.5.0-windows-msi` → `PipPop_0.5.0_x64_en-US.msi`). Uygulama
 içinde sürüm, kilit ekranının altında ve Ayarlar → Hakkında'da görünür.
 
 | Sürüm | Öne çıkanlar |
 |---|---|
+| 0.5.0 | Güvenlik düzeltmeleri: silinen mesaj geri gelmez, yabancı istek/mesaj sınırları, ağ saldırılarına dayanıklılık, köprüler şifreli, kurulum dosyası parmak izleri ([SECURITY.md](SECURITY.md) #16–27) |
 | 0.4.0 | Türkçe / İngilizce dil seçeneği; durum (renkli nokta), yerel ağ ve Tor ana ekranda aramanın üstünde |
 | 0.3.0 | Yeni arayüz (koyu/açık tema, ayrı Ayarlar ekranı) |
 | 0.2.0 | Güçlü parola, yanlış parolada bekleme/silme, otomatik kilit, ekran kaydı engeli, kişi doğrulama, teslim garantisi |

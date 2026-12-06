@@ -6,7 +6,7 @@
 //! packet the router sees for the first time is offered to
 //! [`Engine::receive`], which silently ignores packets that are not ours.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use vodozemac::Curve25519PublicKey;
@@ -33,6 +33,20 @@ const MAX_PENDING: usize = 1000;
 /// About 12 MB of chunks that arrived before their manifest.
 const MAX_ORPHAN_CHUNKS: usize = 400;
 const STATE_VERSION: u32 = 1;
+/// Contact requests kept at once; the oldest goes when a new one arrives.
+const MAX_REQUESTS: usize = 50;
+/// Messages kept from someone we have not accepted.
+const MAX_STRANGER_MESSAGES: usize = 20;
+/// Unanswered contact requests disappear after this long.
+const REQUEST_TTL_SECS: u64 = 30 * 24 * 3600;
+/// Pre-key sessions we have opened, remembered so a recorded first message
+/// cannot be played back to us again (its key never changes).
+const MAX_USED_PREKEYS: usize = 50_000;
+/// Deleted and expired messages, remembered so a copy re-sent later does
+/// not bring them back.
+const MAX_BURIED: usize = 20_000;
+/// A contact may move their onion address at most this often.
+const CARD_CHANGE_INTERVAL_SECS: u64 = 10 * 60;
 /// How long a contact counts as online after their last presence message.
 pub const PRESENCE_TTL_SECS: u64 = 10 * 60;
 
@@ -242,6 +256,62 @@ struct Contact {
     /// Their last announced status and until when it is valid. Not saved.
     presence: Option<(Presence, u64)>,
     verified: bool,
+    /// Known only from a group, but wrote to us directly: shown as a request.
+    direct_request: bool,
+    /// When their card last changed (not saved).
+    card_changed_at: u64,
+}
+
+/// A set that remembers the newest `cap` items and forgets the oldest.
+struct Memory<T: Eq + std::hash::Hash + Clone> {
+    order: VecDeque<T>,
+    set: HashSet<T>,
+    cap: usize,
+}
+
+impl<T: Eq + std::hash::Hash + Clone> Memory<T> {
+    fn new(cap: usize) -> Self {
+        Self {
+            order: VecDeque::new(),
+            set: HashSet::new(),
+            cap,
+        }
+    }
+
+    fn from_vec(items: Vec<T>, cap: usize) -> Self {
+        let mut m = Self::new(cap);
+        for i in items {
+            m.insert(i);
+        }
+        m
+    }
+
+    fn contains(&self, item: &T) -> bool {
+        self.set.contains(item)
+    }
+
+    fn insert(&mut self, item: T) {
+        if self.set.insert(item.clone()) {
+            self.order.push_back(item);
+            while self.order.len() > self.cap {
+                if let Some(old) = self.order.pop_front() {
+                    self.set.remove(&old);
+                }
+            }
+        }
+    }
+
+    fn to_vec(&self) -> Vec<T> {
+        self.order.iter().cloned().collect()
+    }
+}
+
+fn buried_key(conversation: &Conversation, id: &str) -> String {
+    format!("{}|{id}", conversation.key())
+}
+
+fn prekey_key(pre: &vodozemac::olm::PreKeyMessage) -> [u8; 32] {
+    sha256(&[b"PipPop/prekey-session/v1", pre.session_id().as_bytes()])
 }
 
 struct OutboundGroup {
@@ -331,6 +401,9 @@ pub struct Engine {
     /// earlier packets, so a re-sent copy can be answered again. Not saved.
     current_packet: Option<PacketId>,
     acks: HashMap<PacketId, (Token, MessageId)>,
+    ack_order: VecDeque<PacketId>,
+    used_prekeys: Memory<[u8; 32]>,
+    buried: Memory<String>,
 }
 
 /// One message on its way to one recipient.
@@ -341,7 +414,7 @@ struct Outgoing {
     packets: Vec<PacketId>,
 }
 
-const MAX_ACKS: usize = 10_000;
+const MAX_ACKS: usize = 20_000;
 
 impl Engine {
     /// A brand-new anonymous account. No questions asked.
@@ -382,6 +455,9 @@ impl Engine {
             tracking: None,
             current_packet: None,
             acks: HashMap::new(),
+            ack_order: VecDeque::new(),
+            used_prekeys: Memory::new(MAX_USED_PREKEYS),
+            buried: Memory::new(MAX_BURIED),
         }
     }
 
@@ -431,6 +507,8 @@ impl Engine {
                     added_at: now,
                     presence: None,
                     verified: false,
+                    direct_request: false,
+                    card_changed_at: 0,
                 },
             );
         }
@@ -496,9 +574,23 @@ impl Engine {
         let c = self.contacts.remove(token).ok_or(Error::UnknownContact)?;
         self.by_identity_key.remove(&c.card.identity_key);
         self.outbox.retain(|o| &o.to != token);
-        self.messages
-            .remove(&Conversation::Direct(token.clone()).key());
+        let conversation = Conversation::Direct(token.clone());
+        let removed: Vec<RemovedMessage> = self
+            .messages
+            .remove(&conversation.key())
+            .unwrap_or_default()
+            .iter()
+            .map(removed_of)
+            .collect();
+        self.bury(&removed);
         Ok(())
+    }
+
+    /// Remember removed messages so a re-sent copy cannot bring them back.
+    fn bury(&mut self, removed: &[RemovedMessage]) {
+        for r in removed {
+            self.buried.insert(buried_key(&r.conversation, &r.id));
+        }
     }
 
     pub fn contacts(&self, now: u64) -> Vec<ContactInfo> {
@@ -507,7 +599,11 @@ impl Engine {
             .map(|(t, c)| ContactInfo {
                 token: t.clone(),
                 nickname: c.nickname.clone(),
-                status: c.status,
+                status: if c.status == ContactStatus::GroupOnly && c.direct_request {
+                    ContactStatus::Request
+                } else {
+                    c.status
+                },
                 card: c.card.encode(),
                 presence: match c.presence {
                     Some((p, until)) if now < until => p,
@@ -730,9 +826,11 @@ impl Engine {
     }
 
     fn has_message(&self, conversation: &Conversation, id: &str) -> bool {
-        self.messages
-            .get(&conversation.key())
-            .is_some_and(|v| v.iter().any(|m| m.id == id))
+        self.buried.contains(&buried_key(conversation, id))
+            || self
+                .messages
+                .get(&conversation.key())
+                .is_some_and(|v| v.iter().any(|m| m.id == id))
     }
 
     pub fn send_text(
@@ -1215,8 +1313,32 @@ impl Engine {
             });
         }
         self.messages.retain(|_, v| !v.is_empty());
+        // Contact requests nobody answered.
+        let stale: Vec<Token> = self
+            .contacts
+            .iter()
+            .filter(|(_, c)| {
+                c.status == ContactStatus::Request && c.added_at + REQUEST_TTL_SECS <= now
+            })
+            .map(|(t, _)| t.clone())
+            .collect();
+        for t in stale {
+            removed.extend(self.drop_request(&t));
+        }
         self.forget_assemblies(&removed);
         self.forget_outbox(&removed);
+        self.bury(&removed);
+        removed
+    }
+
+    /// Forget a contact request and what they sent.
+    fn drop_request(&mut self, token: &Token) -> Vec<RemovedMessage> {
+        let removed: Vec<RemovedMessage> = self
+            .messages(&Conversation::Direct(token.clone()))
+            .iter()
+            .map(removed_of)
+            .collect();
+        let _ = self.remove_contact(token);
         removed
     }
 
@@ -1232,6 +1354,7 @@ impl Engine {
         let r = removed_of(&m);
         self.forget_assemblies(std::slice::from_ref(&r));
         self.forget_outbox(std::slice::from_ref(&r));
+        self.bury(std::slice::from_ref(&r));
         Some(r)
     }
 
@@ -1246,6 +1369,7 @@ impl Engine {
             .collect();
         self.forget_assemblies(&removed);
         self.forget_outbox(&removed);
+        self.bury(&removed);
         removed
     }
 
@@ -1446,6 +1570,15 @@ impl Engine {
             }
             if plaintext.is_none()
                 && let OlmMessage::PreKey(pre) = message
+            {
+                // A first message whose session we already opened once: a
+                // recording played back. Never open it again.
+                if self.used_prekeys.contains(&prekey_key(pre)) {
+                    return Decrypted::Drop;
+                }
+            }
+            if plaintext.is_none()
+                && let OlmMessage::PreKey(pre) = message
                 && let Ok(r) = self.identity.account.create_inbound_session(
                     SessionConfig::version_1(),
                     sender_key,
@@ -1454,6 +1587,7 @@ impl Engine {
             {
                 contact.sessions.insert(0, r.session);
                 contact.sessions.truncate(MAX_SESSIONS_PER_CONTACT);
+                self.used_prekeys.insert(prekey_key(pre));
                 plaintext = Some(r.plaintext);
             }
             let Some(plaintext) = plaintext.map(Zeroizing::new) else {
@@ -1466,9 +1600,11 @@ impl Engine {
             if let Some(card) = payload.intro
                 && card.same_keys(&contact.card)
                 && card != contact.card
+                && now >= contact.card_changed_at + CARD_CHANGE_INTERVAL_SECS
                 && card.verify().is_ok()
             {
                 contact.card = card;
+                contact.card_changed_at = now;
                 out.events.push(Event::ContactUpdated { token });
             }
             Decrypted::Payload(payload.body)
@@ -1477,6 +1613,9 @@ impl Engine {
             let OlmMessage::PreKey(pre) = message else {
                 return Decrypted::NotYet;
             };
+            if self.used_prekeys.contains(&prekey_key(pre)) {
+                return Decrypted::Drop;
+            }
             let Ok(r) = self.identity.account.create_inbound_session(
                 SessionConfig::version_1(),
                 sender_key,
@@ -1505,6 +1644,10 @@ impl Engine {
             } else {
                 ContactStatus::Request
             };
+            self.used_prekeys.insert(prekey_key(pre));
+            if status == ContactStatus::Request {
+                self.make_room_for_request();
+            }
             let token = self.upsert_contact(card, status, now);
             let contact = self.contacts.get_mut(&token).expect("inserted");
             contact.sessions.insert(0, r.session);
@@ -1513,6 +1656,53 @@ impl Engine {
                 out.events.push(Event::ContactRequest { token });
             }
             Decrypted::Payload(payload.body)
+        }
+    }
+
+    /// Keep at most [`MAX_REQUESTS`] contact requests: the oldest goes.
+    fn make_room_for_request(&mut self) {
+        let mut requests: Vec<(u64, Token)> = self
+            .contacts
+            .iter()
+            .filter(|(_, c)| c.status == ContactStatus::Request)
+            .map(|(t, c)| (c.added_at, t.clone()))
+            .collect();
+        if requests.len() < MAX_REQUESTS {
+            return;
+        }
+        requests.sort();
+        for (_, t) in requests.iter().take(requests.len() + 1 - MAX_REQUESTS) {
+            let removed = self.drop_request(t);
+            self.bury(&removed);
+        }
+    }
+
+    /// Someone we have not accepted already sent us this many messages.
+    fn stranger_quota_used(&self, token: &Token) -> bool {
+        let accepted = self
+            .contacts
+            .get(token)
+            .is_some_and(|c| c.status == ContactStatus::Accepted);
+        !accepted
+            && self
+                .messages(&Conversation::Direct(token.clone()))
+                .iter()
+                .filter(|m| m.from.as_ref() == Some(token))
+                .count()
+                >= MAX_STRANGER_MESSAGES
+    }
+
+    /// A group member we never accepted writes to us directly: show it as a
+    /// contact request.
+    fn mark_direct_request(&mut self, token: &Token, out: &mut Outcome) {
+        if let Some(c) = self.contacts.get_mut(token)
+            && c.status == ContactStatus::GroupOnly
+            && !c.direct_request
+        {
+            c.direct_request = true;
+            out.events.push(Event::ContactRequest {
+                token: token.clone(),
+            });
         }
     }
 
@@ -1540,9 +1730,11 @@ impl Engine {
             } => {
                 if self.has_message(&conversation, &hex(&id))
                     || text.chars().count() > MAX_TEXT_CHARS
+                    || self.stranger_quota_used(&token)
                 {
                     return Handled::Done;
                 }
+                self.mark_direct_request(&token, out);
                 let msg = StoredMessage {
                     id: hex(&id),
                     conversation,
@@ -1564,9 +1756,10 @@ impl Engine {
                 caption,
                 timer,
             } => {
-                if self.has_message(&conversation, &hex(&id)) {
+                if self.has_message(&conversation, &hex(&id)) || self.stranger_quota_used(&token) {
                     return Handled::Done;
                 }
+                self.mark_direct_request(&token, out);
                 self.receive_attachment(
                     conversation,
                     Some(token.clone()),
@@ -1581,7 +1774,8 @@ impl Engine {
                 self.send_receipt(&token, id, now, out);
             }
             DirectBody::SetTimer { id, secs } => {
-                if !self.has_message(&conversation, &hex(&id)) {
+                if !self.has_message(&conversation, &hex(&id)) && !self.stranger_quota_used(&token)
+                {
                     let msg = self.apply_timer(conversation, Some(token), id, secs, now);
                     out.events.push(Event::Message(msg));
                 }
@@ -1589,10 +1783,12 @@ impl Engine {
             DirectBody::CardUpdate(card) => {
                 if let Some(c) = self.contacts.get_mut(&token)
                     && card.same_keys(&c.card)
-                    && card.verify().is_ok()
                     && card != c.card
+                    && now >= c.card_changed_at + CARD_CHANGE_INTERVAL_SECS
+                    && card.verify().is_ok()
                 {
                     c.card = card;
+                    c.card_changed_at = now;
                     out.events.push(Event::ContactUpdated { token });
                 }
             }
@@ -1765,11 +1961,15 @@ impl Engine {
             && let Ok(p) = self.direct_packet(token, DirectBody::Receipt { ids: vec![id] }, now)
         {
             out.outgoing.push(p);
-            if let Some(packet) = self.current_packet {
-                if self.acks.len() >= MAX_ACKS {
-                    self.acks.clear();
+            if let Some(packet) = self.current_packet
+                && self.acks.insert(packet, (token.clone(), id)).is_none()
+            {
+                self.ack_order.push_back(packet);
+                while self.ack_order.len() > MAX_ACKS {
+                    if let Some(old) = self.ack_order.pop_front() {
+                        self.acks.remove(&old);
+                    }
                 }
-                self.acks.insert(packet, (token.clone(), id));
             }
         }
     }
@@ -1962,10 +2162,12 @@ impl Engine {
         // Files from people we have not accepted are not downloaded: only the
         // preview is shown. Otherwise any stranger holding our card could
         // fill our memory and disk.
+        let direct = matches!(conversation, Conversation::Direct(_));
         let from_stranger = from.as_ref().is_some_and(|t| {
-            self.contacts
-                .get(t)
-                .is_none_or(|c| c.status == ContactStatus::Request)
+            self.contacts.get(t).is_none_or(|c| {
+                c.status == ContactStatus::Request
+                    || (direct && c.status == ContactStatus::GroupOnly)
+            })
         });
         let msg = StoredMessage {
             id: hex(&id),
@@ -2072,6 +2274,7 @@ impl Engine {
                     confirmed: c.confirmed,
                     added_at: c.added_at,
                     verified: c.verified,
+                    direct_request: c.direct_request,
                 })
                 .collect(),
             groups: self
@@ -2108,6 +2311,13 @@ impl Engine {
             pending: self.pending.clone(),
             settings: self.settings,
             outbox: self.outbox.clone(),
+            acks: self
+                .ack_order
+                .iter()
+                .filter_map(|p| self.acks.get(p).map(|(t, m)| (*p, t.clone(), *m)))
+                .collect(),
+            used_prekeys: self.used_prekeys.to_vec(),
+            buried: self.buried.to_vec(),
         };
         Zeroizing::new(serde_json::to_vec(&state).expect("state serialises"))
     }
@@ -2134,6 +2344,8 @@ impl Engine {
                     added_at: c.added_at,
                     presence: None,
                     verified: c.verified,
+                    direct_request: c.direct_request,
+                    card_changed_at: 0,
                 },
             );
         }
@@ -2173,6 +2385,12 @@ impl Engine {
         engine.orphan_chunks = state.orphan_chunks;
         engine.pending = state.pending;
         engine.settings = state.settings;
+        for (p, t, m) in state.acks {
+            engine.acks.insert(p, (t, m));
+            engine.ack_order.push_back(p);
+        }
+        engine.used_prekeys = Memory::from_vec(state.used_prekeys, MAX_USED_PREKEYS);
+        engine.buried = Memory::from_vec(state.buried, MAX_BURIED);
         Ok(engine)
     }
 }
@@ -2228,6 +2446,12 @@ struct EngineState {
     settings: Settings,
     #[serde(default)]
     outbox: Vec<Outgoing>,
+    #[serde(default)]
+    acks: Vec<(PacketId, Token, MessageId)>,
+    #[serde(default)]
+    used_prekeys: Vec<[u8; 32]>,
+    #[serde(default)]
+    buried: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -2240,6 +2464,8 @@ struct ContactStore {
     added_at: u64,
     #[serde(default)]
     verified: bool,
+    #[serde(default)]
+    direct_request: bool,
 }
 
 #[derive(Serialize, Deserialize)]

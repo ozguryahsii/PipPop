@@ -202,7 +202,7 @@ const EN = {
   "Ağ ayarları kaydedildi.": "Network settings saved.",
   "Mesajların hangi yollardan gideceği.": "Which ways your messages travel.",
   "Yerel ağ": "Local network",
-  "Aynı Wi-Fi ya da kablodaki PipPop'larla doğrudan konuş.": "Talk directly to PipPops on the same Wi-Fi or cable network.",
+  "Aynı Wi-Fi ya da kablodaki PipPop'larla doğrudan konuş. Ağdaki herkes PipPop kullandığını görebilir; güvenmediğin ağlarda kapat.": "Talk directly to PipPops on the same Wi-Fi or cable network. Anyone on the network can see that you use PipPop; turn this off on networks you don't trust.",
   "Tor": "Tor",
   "Uzaktaki kişilerine IP adresin gizli kalarak ulaş.": "Reach contacts far away while keeping your IP address hidden.",
   "Tor köprüleri": "Tor bridges",

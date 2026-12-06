@@ -193,6 +193,19 @@ impl Router {
         due.len()
     }
 
+    /// Ids of every packet accepted so far and when they expire, saved so a
+    /// restart does not make old packets look new.
+    pub fn export_seen(&self) -> Vec<(PacketId, u64)> {
+        self.seen.iter().map(|(id, exp)| (*id, *exp)).collect()
+    }
+
+    /// Restore ids saved by [`Router::export_seen`] (call before
+    /// [`Router::import_packets`]).
+    pub fn import_seen(&mut self, seen: Vec<(PacketId, u64)>, now: u64) {
+        self.seen
+            .extend(seen.into_iter().filter(|(_, exp)| *exp > now));
+    }
+
     /// Restore packets saved by [`Router::export_packets`].
     pub fn import_packets(&mut self, packets: Vec<Packet>, now: u64) {
         for p in packets {
@@ -203,7 +216,7 @@ impl Router {
             } else {
                 p
             };
-            if p.is_acceptable(now) && !self.seen.contains_key(&p.id) {
+            if p.is_acceptable(now) && !self.store.contains_key(&p.id) {
                 self.seen.insert(p.id, p.expires_at);
                 self.insert(p);
             }

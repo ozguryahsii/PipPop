@@ -80,7 +80,7 @@ fn lock_secs(failures: u32) -> u64 {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Attempts {
     pub failures: u32,
     last_failure: u64,

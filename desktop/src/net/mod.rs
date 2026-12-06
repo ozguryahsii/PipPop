@@ -22,17 +22,26 @@ use crate::state::{PeerKind, Shared};
 
 const MAGIC: &[u8; 8] = b"PIPPOP\0\x02";
 const MAX_FRAME: usize = 256 * 1024;
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
+/// The hello is 24 bytes: a real peer answers at once (Tor adds a few
+/// seconds). Short, so silent connections cannot hold the queue.
+const HANDSHAKE_TIMEOUT_LAN: Duration = Duration::from_secs(5);
+const HANDSHAKE_TIMEOUT_TOR: Duration = Duration::from_secs(20);
 /// Close a link that has been silent this long (the other side sends
 /// nothing when it has nothing new, so this is generous).
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-/// Upper bound on simultaneous links. Each link gets its own spam budget in
-/// the router, so without a cap one machine could open thousands of links
-/// and multiply its share.
-const MAX_PEERS: usize = 48;
-/// Connections still in the hello exchange; stops a flood of half-open
-/// connections from piling up.
-static HANDSHAKES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+/// Upper bounds on simultaneous links, separately for the local network and
+/// Tor and for links others opened to us and ones we opened. Each link gets
+/// its own spam budget in the router, so without a cap one machine could
+/// open thousands of links and multiply its share; and with one shared cap,
+/// strangers could fill it and keep our contacts out.
+const MAX_INBOUND: usize = 16;
+const MAX_OUTBOUND: usize = 32;
+/// Connections still in the hello exchange, per transport; stops a flood of
+/// half-open connections from piling up (and one transport's flood from
+/// blocking the other).
+static LAN_HANDSHAKES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+static TOR_HANDSHAKES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+static DIAL_HANDSHAKES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
 
 pub type Nonce = [u8; 16];
 
@@ -77,26 +86,33 @@ pub async fn run_connection<S>(
 {
     let mut shutdown = shared.shutdown.subscribe();
     shutdown.borrow_and_update();
-    let Ok(permit) = HANDSHAKES.try_acquire() else {
+    // Links we dial (to a known contact or a beacon) have a label already.
+    let inbound = label.is_none();
+    let queue = match (inbound, kind) {
+        (false, _) => &DIAL_HANDSHAKES,
+        (true, PeerKind::Lan) => &LAN_HANDSHAKES,
+        (true, PeerKind::Tor) => &TOR_HANDSHAKES,
+    };
+    let Ok(permit) = queue.try_acquire() else {
         return;
     };
-    let their_nonce =
-        match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(&mut stream, &my_nonce)).await {
-            Ok(Ok(n)) => n,
-            _ => return,
-        };
+    let timeout = match kind {
+        PeerKind::Lan => HANDSHAKE_TIMEOUT_LAN,
+        PeerKind::Tor => HANDSHAKE_TIMEOUT_TOR,
+    };
+    let their_nonce = match tokio::time::timeout(timeout, handshake(&mut stream, &my_nonce)).await {
+        Ok(Ok(n)) => n,
+        _ => return,
+    };
     drop(permit);
     if their_nonce == my_nonce {
         return; // talking to ourselves
     }
-    if shared.peer_count() >= MAX_PEERS {
-        return;
-    }
     let label = label.unwrap_or_else(|| hex(&their_nonce));
-    if shared.has_peer_label(kind, &label) {
+    let limit = if inbound { MAX_INBOUND } else { MAX_OUTBOUND };
+    let Some((peer, mut rx)) = shared.try_add_peer(kind, label, inbound, limit) else {
         return;
-    }
-    let (peer, mut rx) = shared.add_peer(kind, label);
+    };
     let (mut reader, mut writer) = tokio::io::split(stream);
 
     let writer_task = tokio::spawn(async move {

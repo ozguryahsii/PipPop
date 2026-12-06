@@ -261,7 +261,11 @@ $("restore-backup-btn").addEventListener("click", () => {
   let path = null;
   const fileLabel = el("span", { cls: "hint", text: L("Dosya seçilmedi") });
   const pick = el("button", { text: L("Yedek dosyasını seç"), onclick: async () => {
-    path = await T.dialog.open({ multiple: false, directory: false, filters: [{ name: L("PipPop yedeği"), extensions: ["pipbackup"] }] });
+    try {
+      path = await invoke("pick_backup");
+    } catch (e) {
+      path = null;
+    }
     fileLabel.textContent = path || L("Dosya seçilmedi");
   } });
   const bpw = passInput(L("Yedek parolası"), "off");
@@ -273,7 +277,7 @@ $("restore-backup-btn").addEventListener("click", () => {
     go.disabled = true;
     err.textContent = "";
     try {
-      await invoke("restore_backup", { path, backupPassword: bpw.value, passphrase: np.p1.value });
+      await invoke("restore_backup", { backupPassword: bpw.value, passphrase: np.p1.value });
       closeModal();
       await showMain();
       toast(L("Yedek geri yüklendi. Şifreli oturumlar kişilerin bağlanınca kendiliğinden yenilenir."));
@@ -563,10 +567,8 @@ async function openPhoto(a) {
 }
 
 async function saveAttachment(a) {
-  const dest = await T.dialog.save({ defaultPath: a.name });
-  if (!dest) return;
-  await call("save_attachment", { attachmentId: a.attachment_id, dest });
-  toast(L("Kaydedildi."));
+  const saved = await call("save_attachment", { attachmentId: a.attachment_id, name: a.name });
+  if (saved) toast(L("Kaydedildi."));
 }
 
 async function confirmDelete(m) {
@@ -619,10 +621,8 @@ $("composer").addEventListener("submit", async (ev) => {
 });
 $("attach-btn").addEventListener("click", async () => {
   if (!state.current) return;
-  const path = await T.dialog.open({ multiple: false, directory: false });
-  if (!path) return;
-  toast(L("Şifreleniyor ve gönderiliyor…"));
-  const m = await call("send_file", { conversation: state.current, path, caption: "" });
+  const m = await call("send_file", { conversation: state.current, caption: "" });
+  if (!m) return;
   appendMessage(m);
   refreshSidebar();
 });
@@ -968,7 +968,7 @@ const PANES = {
     return [
       ...head(L("Ağ"), L("Mesajların hangi yollardan gideceği.")),
       group(
-        row(L("Yerel ağ"), L("Aynı Wi-Fi ya da kablodaki PipPop'larla doğrudan konuş."), lan),
+        row(L("Yerel ağ"), L("Aynı Wi-Fi ya da kablodaki PipPop'larla doğrudan konuş. Ağdaki herkes PipPop kullandığını görebilir; güvenmediğin ağlarda kapat."), lan),
         row(L("Tor"), L("Uzaktaki kişilerine IP adresin gizli kalarak ulaş."), tor),
         el("div", { cls: "r block bridges" },
           el("div", { cls: "t" }, el("b", { text: L("Tor köprüleri") }),
@@ -1042,12 +1042,11 @@ function showBackup() {
     const strength = await invoke("password_strength", { password: bp.p1.value });
     if (!strength.ok) return (err.textContent = L("Parola yeterince güçlü değil. {h}", { h: strength.hint }));
     const d = new Date().toISOString().slice(0, 10);
-    const dest = await T.dialog.save({ defaultPath: L("pippop-yedek-{d}.pipbackup", { d }), filters: [{ name: L("PipPop yedeği"), extensions: ["pipbackup"] }] });
-    if (!dest) return;
     go.disabled = true;
     err.textContent = "";
     try {
-      await invoke("export_backup", { dest, backupPassword: bp.p1.value, includeFiles: filesBox.checked });
+      const saved = await invoke("export_backup", { fileName: L("pippop-yedek-{d}.pipbackup", { d }), backupPassword: bp.p1.value, includeFiles: filesBox.checked });
+      if (!saved) return;
       closeModal();
       toast(L("Şifreli yedek kaydedildi."));
     } catch (e) {

@@ -6,6 +6,8 @@
 //! ```text
 //! <data dir>/vault.pipvault   engine state (keys, contacts, messages)
 //! <data dir>/mesh.pipvault    packets we carry for others
+//! <data dir>/settings.pipvault  settings that would give something away
+//!                               (Tor bridges)
 //! <data dir>/files/<id>.bin   attachments
 //! <data dir>/guard.pipvault   panic password check (random if none is set)
 //! <data dir>/config.json      non-secret switches (LAN on/off, Tor on/off)
@@ -30,6 +32,21 @@ use pippop_core::{Engine, Event, Outcome, RemovedMessage};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{Mutex, mpsc};
+
+/// What `settings.pipvault` holds.
+#[derive(Serialize, Deserialize, Default)]
+struct SecretSettings {
+    #[serde(default)]
+    bridges: Vec<String>,
+}
+
+/// What `mesh.pipvault` holds: carried packets and the ids already seen.
+#[derive(Serialize, Deserialize)]
+struct MeshFile {
+    packets: Vec<Packet>,
+    #[serde(default)]
+    seen: Vec<([u8; 16], u64)>,
+}
 
 pub const EVENT_CHANNEL: &str = "pippop://event";
 pub const STATUS_CHANNEL: &str = "pippop://status";
@@ -65,8 +82,9 @@ pub struct Config {
     pub lan: bool,
     pub tor: bool,
     /// Tor bridge lines (WebTunnel or obfs4) for networks that block Tor.
-    /// Empty = connect to Tor directly.
-    #[serde(default)]
+    /// Empty = connect to Tor directly. Kept in `settings.pipvault`, never
+    /// in `config.json` (before 0.5.0 they were; read once to move them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bridges: Vec<String>,
     /// Lock the screen after this many idle minutes (0 = never).
     #[serde(default = "default_auto_lock")]
@@ -140,6 +158,8 @@ struct PeerHandle {
     tx: mpsc::Sender<Vec<u8>>,
     kind: PeerKind,
     label: String,
+    /// They connected to us (rather than we to them).
+    inbound: bool,
 }
 
 pub struct Shared {
@@ -147,6 +167,7 @@ pub struct Shared {
     pub data_dir: PathBuf,
     pub node: Mutex<Option<Node>>,
     peers: std::sync::Mutex<HashMap<PeerId, PeerHandle>>,
+    lan_haves: std::sync::Mutex<HashMap<PeerId, Vec<[u8; 16]>>>,
     next_peer: AtomicU64,
     pub status: std::sync::Mutex<NetStatus>,
     pub config: std::sync::Mutex<Config>,
@@ -158,6 +179,12 @@ pub struct Shared {
     /// Our link nonce while Tor links are allowed; `None` turns incoming
     /// onion connections away (Tor switched off or app locked).
     pub tor_accepting: std::sync::Mutex<Option<crate::net::Nonce>>,
+    /// Backup file chosen in the restore dialog (paths never come from the
+    /// window).
+    pub picked_backup: std::sync::Mutex<Option<PathBuf>>,
+    /// Password checks run one at a time, so parallel guesses cannot slip
+    /// past the wrong-password counter.
+    attempt_lock: Mutex<()>,
     /// When we last told our contacts our status (0 = announce soon).
     pub presence_sent: AtomicU64,
     /// Screen lock: the app keeps running (receiving and relaying messages)
@@ -176,6 +203,16 @@ enum Checked {
 
 pub type Sends = Vec<(PeerId, MeshMessage)>;
 
+/// Fisher–Yates shuffle with the operating system's randomness.
+fn shuffle<T>(items: &mut [T]) {
+    for i in (1..items.len()).rev() {
+        let mut b = [0u8; 8];
+        let _ = getrandom::fill(&mut b);
+        let j = (u64::from_le_bytes(b) % (i as u64 + 1)) as usize;
+        items.swap(i, j);
+    }
+}
+
 impl Shared {
     pub fn new(app: AppHandle, data_dir: PathBuf) -> Arc<Self> {
         let config: Config = std::fs::read(data_dir.join("config.json"))
@@ -188,6 +225,7 @@ impl Shared {
             data_dir,
             node: Mutex::new(None),
             peers: Default::default(),
+            lan_haves: Default::default(),
             next_peer: AtomicU64::new(1),
             status: std::sync::Mutex::new(NetStatus {
                 tor: "off".into(),
@@ -198,6 +236,8 @@ impl Shared {
             shutdown: tokio::sync::watch::channel(0).0,
             tor: Mutex::new(None),
             tor_accepting: std::sync::Mutex::new(None),
+            picked_backup: std::sync::Mutex::new(None),
+            attempt_lock: Mutex::new(()),
             presence_sent: AtomicU64::new(0),
             screen_locked: AtomicBool::new(false),
             last_active: AtomicU64::new(unix_now()),
@@ -227,12 +267,17 @@ impl Shared {
         self.data_dir.join("mesh.pipvault")
     }
 
+    fn settings_path(&self) -> PathBuf {
+        self.data_dir.join("settings.pipvault")
+    }
+
     pub fn files_dir(&self) -> PathBuf {
         self.data_dir.join("files")
     }
 
     pub fn save_config(&self) {
-        let cfg = self.config.lock().unwrap().clone();
+        let mut cfg = self.config.lock().unwrap().clone();
+        cfg.bridges.clear();
         let _ = write_atomic(
             &self.data_dir.join("config.json"),
             &serde_json::to_vec_pretty(&cfg).unwrap(),
@@ -280,12 +325,18 @@ impl Shared {
     /// only) the panic password.
     async fn attempt(&self, passphrase: &str, allow_panic: bool) -> Result<Checked, String> {
         use crate::security::{Attempts, wait_text};
+        let _one_at_a_time = self.attempt_lock.lock().await;
         let now = unix_now();
         let mut attempts = Attempts::load(&self.data_dir);
         let wait = attempts.wait_secs(now);
         if wait > 0 {
             return Err(wait_text(wait));
         }
+        // Count the try as wrong before checking it: closing the app while
+        // Argon2 runs must not give a free guess. A right password clears it.
+        let before = attempts.clone();
+        attempts.record_failure(now);
+        attempts.save(&self.data_dir);
         let vault = std::fs::read(self.vault_path()).map_err(|e| e.to_string())?;
         let guard = std::fs::read(self.guard_path()).unwrap_or_default();
         // Both checks always run, side by side, so the time is the same
@@ -302,9 +353,11 @@ impl Shared {
                 Attempts::clear(&self.data_dir);
                 Ok(Checked::Account(key, plain))
             }
-            Err(_) if panic && allow_panic => Ok(Checked::Panic),
+            Err(_) if panic && allow_panic => {
+                before.save(&self.data_dir);
+                Ok(Checked::Panic)
+            }
             Err(_) => {
-                attempts.record_failure(now);
                 let wipe_after = self.config.lock().unwrap().wipe_after;
                 if wipe_after > 0 && attempts.failures >= wipe_after {
                     self.wipe().await;
@@ -369,15 +422,39 @@ impl Shared {
         router.set_pinned(engine.undelivered_packets());
         if let Ok(mesh) = std::fs::read(self.mesh_path())
             && let Ok(plain) = key.open(&mesh)
-            && let Ok(packets) = serde_json::from_slice::<Vec<Packet>>(&plain)
         {
-            router.import_packets(packets, unix_now());
+            // Before 0.5.0 the file held only the packets.
+            let file = serde_json::from_slice::<MeshFile>(&plain).or_else(|_| {
+                serde_json::from_slice::<Vec<Packet>>(&plain).map(|packets| MeshFile {
+                    packets,
+                    seen: Vec::new(),
+                })
+            });
+            if let Ok(file) = file {
+                router.import_seen(file.seen, unix_now());
+                router.import_packets(file.packets, unix_now());
+            }
+        }
+        let mut dirty = false;
+        match std::fs::read(self.settings_path()) {
+            Ok(sealed) => {
+                if let Ok(plain) = key.open(&sealed)
+                    && let Ok(secret) = serde_json::from_slice::<SecretSettings>(&plain)
+                {
+                    self.config.lock().unwrap().bridges = secret.bridges;
+                }
+            }
+            // First start after 0.5.0: move the bridges out of config.json.
+            Err(_) => {
+                dirty = true;
+                self.save_config();
+            }
         }
         *self.node.lock().await = Some(Node {
             engine,
             router,
             key,
-            dirty: false,
+            dirty,
         });
         Ok(true)
     }
@@ -395,9 +472,19 @@ impl Shared {
         let state = node.engine.export_state();
         let sealed = node.key.seal(&state).map_err(|e| e.to_string())?;
         write_atomic(&self.vault_path(), &sealed).map_err(|e| e.to_string())?;
-        let packets = serde_json::to_vec(&node.router.export_packets()).unwrap();
+        let packets = serde_json::to_vec(&MeshFile {
+            packets: node.router.export_packets(),
+            seen: node.router.export_seen(),
+        })
+        .unwrap();
         let sealed = node.key.seal(&packets).map_err(|e| e.to_string())?;
         write_atomic(&self.mesh_path(), &sealed).map_err(|e| e.to_string())?;
+        let secret = serde_json::to_vec(&SecretSettings {
+            bridges: self.config.lock().unwrap().bridges.clone(),
+        })
+        .unwrap();
+        let sealed = node.key.seal(&secret).map_err(|e| e.to_string())?;
+        write_atomic(&self.settings_path(), &sealed).map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -430,6 +517,8 @@ impl Shared {
             let _ = self.save(node);
         }
         *guard = None;
+        // The bridges come back from the vault at the next unlock.
+        self.config.lock().unwrap().bridges.clear();
         let mut st = self.status.lock().unwrap();
         *st = NetStatus {
             tor: "off".into(),
@@ -457,7 +546,7 @@ impl Shared {
     pub async fn wipe(&self) {
         self.stop_network();
         *self.node.lock().await = None;
-        for path in [self.vault_path(), self.mesh_path()] {
+        for path in [self.vault_path(), self.mesh_path(), self.settings_path()] {
             // Overwrite before deleting (best effort; SSDs may keep copies).
             if let Ok(meta) = std::fs::metadata(&path) {
                 let mut noise = vec![0u8; meta.len() as usize];
@@ -705,6 +794,20 @@ impl Shared {
         let peers = self.peers.lock().unwrap();
         for (peer, msg) in sends {
             if let Some(h) = peers.get(&peer) {
+                // On the local network, announcements wait for the next
+                // batch (see `flush_lan_haves`), so nobody on the same Wi-Fi
+                // can tell our own new messages from ones we only pass on.
+                if h.kind == PeerKind::Lan
+                    && let MeshMessage::Have(ids) = &msg
+                {
+                    self.lan_haves
+                        .lock()
+                        .unwrap()
+                        .entry(peer)
+                        .or_default()
+                        .extend(ids.iter().copied());
+                    continue;
+                }
                 // A full queue means a slow link; the Have/Want exchange
                 // repairs anything dropped here on the next contact.
                 let _ = h.tx.try_send(msg.to_bytes());
@@ -712,19 +815,52 @@ impl Shared {
         }
     }
 
-    /// Register a fresh connection; returns its id and outgoing queue.
-    pub fn add_peer(&self, kind: PeerKind, label: String) -> (PeerId, mpsc::Receiver<Vec<u8>>) {
-        let id = self.next_peer.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::channel(512);
-        self.peers
-            .lock()
-            .unwrap()
-            .insert(id, PeerHandle { tx, kind, label });
-        (id, rx)
+    /// Send the announcements collected for local-network neighbours, in
+    /// shuffled order.
+    pub fn flush_lan_haves(&self) {
+        let batches = std::mem::take(&mut *self.lan_haves.lock().unwrap());
+        let peers = self.peers.lock().unwrap();
+        for (peer, mut ids) in batches {
+            let Some(h) = peers.get(&peer) else { continue };
+            ids.sort_unstable();
+            ids.dedup();
+            shuffle(&mut ids);
+            for chunk in ids.chunks(1024) {
+                let _ = h.tx.try_send(MeshMessage::Have(chunk.to_vec()).to_bytes());
+            }
+        }
     }
 
-    pub fn peer_count(&self) -> usize {
-        self.peers.lock().unwrap().len()
+    /// Register a fresh connection unless there are already `limit` links of
+    /// this kind and direction, or a link with the same label. Returns its id
+    /// and outgoing queue.
+    pub fn try_add_peer(
+        &self,
+        kind: PeerKind,
+        label: String,
+        inbound: bool,
+        limit: usize,
+    ) -> Option<(PeerId, mpsc::Receiver<Vec<u8>>)> {
+        let mut peers = self.peers.lock().unwrap();
+        let same = peers
+            .values()
+            .filter(|p| p.kind == kind && p.inbound == inbound)
+            .count();
+        if same >= limit || peers.values().any(|p| p.kind == kind && p.label == label) {
+            return None;
+        }
+        let id = self.next_peer.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel(512);
+        peers.insert(
+            id,
+            PeerHandle {
+                tx,
+                kind,
+                label,
+                inbound,
+            },
+        );
+        Some((id, rx))
     }
 
     pub fn has_peer_label(&self, kind: PeerKind, label: &str) -> bool {
@@ -746,6 +882,7 @@ impl Shared {
 
     pub async fn peer_disconnected(&self, peer: PeerId) {
         self.peers.lock().unwrap().remove(&peer);
+        self.lan_haves.lock().unwrap().remove(&peer);
         if let Some(node) = self.node.lock().await.as_mut() {
             node.router.disconnect(peer);
         }

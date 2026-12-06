@@ -1,0 +1,10 @@
+# Advisories reviewed for 0.5.0 (see SECURITY.md). Both come in through
+# arti (Tor) and are not reachable the way PipPop uses it.
+[advisories]
+ignore = [
+    # rsa "Marvin attack": timing of RSA *decryption*. Tor only verifies
+    # RSA signatures with public keys; PipPop never decrypts with RSA.
+    "RUSTSEC-2023-0071",
+    # crypto-bigint timing: used by the same RSA code (public keys only).
+    "RUSTSEC-2026-0387",
+]

@@ -131,3 +131,20 @@ Denetimde öncelik sırası: `core/src/envelope.rs`, `core/src/engine.rs`
 | 13 | Durum yanıtlarının iki cihaz arasında sonsuz döngüye girmesi | Önlendi: her taraf ilk duyduğu duruma yalnızca bir kez yanıt verir (test edildi) |
 | 14 | Kişi isteğiyle gelen ilk mesaj, kabulden sonra onaylanmadığı için gönderende sonsuza dek bekliyordu | Düzeltildi: kabul edince önceki mesajlar için onay gider (test edildi) |
 | 15 | Kilit ekranında sınırsız parola denemesi | Düzeltildi: artan bekleme süreleri; panik ve hesap parolası aynı sayaçtan geçer |
+
+## İkinci iç inceleme (0.5.0, Aralık 2026)
+
+| # | Bulgu | Durum |
+|---|---|---|
+| 16 | Silinen ya da süresi dolan mesaj, eski paketi yeniden gönderen biri tarafından geri getirilebiliyordu; ilk mesaj (PreKey) tekrar oynatılınca yeni oturum açılıyordu | Düzeltildi: silinen mesaj kimlikleri ve kullanılmış ön-anahtar oturumları kasada tutulur, görülen paketler yeniden başlatmada hatırlanır (test edildi) |
+| 17 | Yabancılar sınırsız kişi isteği ve mesaj bırakabiliyordu | Düzeltildi: en fazla 50 açık istek (en eskisi düşer), kabul edilmemiş kişi başına 20 mesaj, cevapsız istek 30 günde silinir (test edildi) |
+| 18 | Grup üyesi özelden yazınca doğrudan sohbet açılıyor, dosyası indiriliyordu | Düzeltildi: kişi isteğine döner, dosyası indirilmez; Tor adresi değişikliği 10 dakikada bir ile sınırlı (test edildi) |
+| 19 | Yerel ağdan ve Tor'dan gelen bağlantılar tüm bağlantı hakkını doldurabiliyordu | Düzeltildi: gelen 16 / giden 32 bağlantı ayrı sayılır, yerel ağ ve Tor için ayrı el sıkışma kuyrukları, IP başına 3 yerel bağlantı, kısa el sıkışma süreleri |
+| 20 | Görünmez modda Tor üzerinden gelen bağlantılar kabul ediliyordu (çevrimiçi olduğun anlaşılırdı) | Düzeltildi: görünmezken gelen Tor bağlantıları reddedilir |
+| 21 | Yerel ağda "Have" duyuruları mesaj trafiğini anında ele veriyordu; yerel olmayan adresten beacon kabul ediliyordu | Düzeltildi: duyurular toplanıp karıştırılarak 2–6 saniyede bir gönderilir; yalnızca yerel adresler ve 1024 üstü portlar kabul edilir; Ayarlar → Ağ'da uyarı var |
+| 22 | Arayüz, dosya yollarını Rust'a kendisi veriyordu | Düzeltildi: dosya seçme/kaydetme pencereleri Rust tarafında açılır; arayüzün dosya penceresi izni kaldırıldı |
+| 23 | Tor köprü listesi `config.json`'da şifresiz duruyordu | Düzeltildi: köprüler `settings.pipvault` içinde şifreli; eski dosyadan ilk açılışta taşınır |
+| 24 | Deneme sayacı Argon2'den sonra yazılıyordu; uygulamayı kontrol sırasında kapatmak ya da paralel denemek sayacı atlatabilirdi | Düzeltildi: deneme önce yanlış sayılıp yazılır, doğru parolada sıfırlanır; denemeler sırayla çalışır |
+| 25 | "X yanlış denemede sil" ayarı `config.json`'da görünür | Kabul edildi: kilit ekranında parola bilinmeden okunabilmesi gerekir. Bu ayar yalnızca uygulamanın kendi kilit ekranını korur; dosyaları kopyalayan biri zaten başka yerde dener. Asıl koruma güçlü paroladır |
+| 26 | Bağımlılıklarda bilinen açıklar (`rsa` Marvin, `crypto-bigint` zamanlama) | İncelendi: Arti üzerinden gelir, yalnızca açık anahtarla doğrulama yapılır, etkilenmez (`.cargo/audit.toml`). CI her çalışmada `cargo audit` çalıştırır; eylemler commit'e sabitlendi; Dependabot açık |
+| 27 | Kurulum dosyalarının doğruluğu kontrol edilemiyordu | Düzeltildi: her paketin içinde `SHA256SUMS.txt`, ayrıca iş akışı özetinde; kontrol adımları README'de |

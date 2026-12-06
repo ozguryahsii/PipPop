@@ -110,6 +110,7 @@ fn main() {
             commands::receipts_enabled,
             commands::set_presence,
             commands::export_backup,
+            commands::pick_backup,
             commands::restore_backup,
             commands::restore_words,
             commands::recovery_words,

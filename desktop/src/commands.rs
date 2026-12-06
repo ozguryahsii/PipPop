@@ -12,12 +12,70 @@ use pippop_core::{Conversation, ConversationSummary, Error, MyPresence, StoredMe
 use qrcode::render::svg;
 use qrcode::{EcLevel, QrCode};
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::{DialogExt, FilePath};
 
 use crate::state::{Config, NetStatus, Node, Sends, Shared};
 
 type S<'a> = State<'a, Arc<Shared>>;
 type R<T> = Result<T, String>;
+
+// Files are always chosen in a dialog opened here, never named by the
+// window: even a bug in the page could then not read or overwrite files.
+
+fn into_path(p: Option<FilePath>) -> Option<std::path::PathBuf> {
+    p.and_then(|p| p.into_path().ok())
+}
+
+async fn open_dialog(
+    app: &AppHandle,
+    filter: Option<(String, &[&str])>,
+) -> Option<std::path::PathBuf> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut d = app.dialog().file();
+    if let Some((name, ext)) = filter {
+        d = d.add_filter(name, ext);
+    }
+    d.pick_file(move |p| {
+        let _ = tx.send(into_path(p));
+    });
+    rx.await.ok().flatten()
+}
+
+async fn save_dialog(
+    app: &AppHandle,
+    file_name: &str,
+    filter: Option<(String, &[&str])>,
+) -> Option<std::path::PathBuf> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut d = app.dialog().file().set_file_name(file_name);
+    if let Some((name, ext)) = filter {
+        d = d.add_filter(name, ext);
+    }
+    d.save_file(move |p| {
+        let _ = tx.send(into_path(p));
+    });
+    rx.await.ok().flatten()
+}
+
+/// Only the last part of a name someone else chose for their file.
+fn safe_file_name(name: &str) -> String {
+    let base = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('.');
+    if base.is_empty() {
+        t("dosya", "file")
+    } else {
+        base.chars().filter(|c| !c.is_control()).take(120).collect()
+    }
+}
+
+fn backup_filter() -> Option<(String, &'static [&'static str])> {
+    Some((t("PipPop yedeği", "PipPop backup"), &["pipbackup"]))
+}
 
 fn tr(e: Error) -> String {
     match e {
@@ -317,12 +375,14 @@ pub async fn send_text(state: S<'_>, conversation: Conversation, text: String) -
 
 #[tauri::command]
 pub async fn send_file(
+    app: AppHandle,
     state: S<'_>,
     conversation: Conversation,
-    path: String,
     caption: String,
-) -> R<StoredMessage> {
-    let path = std::path::PathBuf::from(path);
+) -> R<Option<StoredMessage>> {
+    let Some(path) = open_dialog(&app, None).await else {
+        return Ok(None);
+    };
     let data = tokio::fs::read(&path)
         .await
         .map_err(|_| t("Dosya okunamadı.", "Couldn't read the file."))?;
@@ -372,7 +432,7 @@ pub async fn send_file(
             shared.store_file(node, attachment_id, &bytes);
         }
         Shared::originate(node, packets, sends);
-        Ok(msg)
+        Ok(Some(msg))
     })
     .await
 }
@@ -389,7 +449,12 @@ pub async fn attachment_data(state: S<'_>, attachment_id: String) -> R<Option<St
 }
 
 #[tauri::command]
-pub async fn save_attachment(state: S<'_>, attachment_id: String, dest: String) -> R<()> {
+pub async fn save_attachment(
+    app: AppHandle,
+    state: S<'_>,
+    attachment_id: String,
+    name: String,
+) -> R<bool> {
     let data = with_node(&state, |shared, node, _| {
         shared.load_file(node, &attachment_id).ok_or_else(|| {
             t(
@@ -399,9 +464,13 @@ pub async fn save_attachment(state: S<'_>, attachment_id: String, dest: String) 
         })
     })
     .await?;
+    let Some(dest) = save_dialog(&app, &safe_file_name(&name), None).await else {
+        return Ok(false);
+    };
     tokio::fs::write(dest, data)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -548,12 +617,16 @@ use crate::security::require_strong;
 /// Write an encrypted backup of the whole account to `dest`.
 #[tauri::command]
 pub async fn export_backup(
+    app: AppHandle,
     state: S<'_>,
-    dest: String,
+    file_name: String,
     backup_password: String,
     include_files: bool,
-) -> R<()> {
+) -> R<bool> {
     check_new_password(&backup_password)?;
+    let Some(dest) = save_dialog(&app, &safe_file_name(&file_name), backup_filter()).await else {
+        return Ok(false);
+    };
     // Argon2 runs inside; fine to hold the node briefly while saving.
     if state.is_screen_locked() {
         return Err(t("Uygulama kilitli.", "The app is locked."));
@@ -570,17 +643,31 @@ pub async fn export_backup(
             "Yedek dosyası yazılamadı.",
             "Couldn't write the backup file.",
         )
-    })
+    })?;
+    Ok(true)
+}
+
+/// Choose the backup file to restore; returns its name for display.
+#[tauri::command]
+pub async fn pick_backup(app: AppHandle, state: S<'_>) -> R<Option<String>> {
+    let path = open_dialog(&app, backup_filter()).await;
+    let name = path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned());
+    *state.picked_backup.lock().unwrap() = path;
+    Ok(name)
 }
 
 #[tauri::command]
-pub async fn restore_backup(
-    state: S<'_>,
-    path: String,
-    backup_password: String,
-    passphrase: String,
-) -> R<()> {
+pub async fn restore_backup(state: S<'_>, backup_password: String, passphrase: String) -> R<()> {
     check_new_password(&passphrase)?;
+    let path = state
+        .picked_backup
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| t("Önce yedek dosyasını seç.", "Choose the backup file first."))?;
     let file = tokio::fs::read(path)
         .await
         .map_err(|_| t("Yedek dosyası okunamadı.", "Couldn't read the backup file."))?;

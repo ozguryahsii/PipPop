@@ -19,6 +19,62 @@ use crate::state::{PeerKind, Shared};
 pub const BEACON_PORT: u16 = 47474;
 const BEACON_MAGIC: &[u8; 8] = b"PIPBEAC1";
 const BEACON_INTERVAL: Duration = Duration::from_secs(5);
+/// Links one address on the local network may hold open to us.
+const MAX_LINKS_PER_IP: usize = 3;
+
+/// Addresses that belong to a local network (private ranges, link-local,
+/// this computer). Anything else is not our Wi-Fi or cable network.
+fn is_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
+        IpAddr::V6(v6) => v6.is_loopback(),
+    }
+}
+
+/// Counts open links per address; the guard gives the place back.
+struct PerIp {
+    counts: Mutex<std::collections::HashMap<IpAddr, usize>>,
+}
+
+struct IpGuard<'a> {
+    owner: &'a PerIp,
+    ip: IpAddr,
+}
+
+impl PerIp {
+    fn take(&self, ip: IpAddr) -> Option<IpGuard<'_>> {
+        let mut c = self.counts.lock().unwrap();
+        let n = c.entry(ip).or_default();
+        if *n >= MAX_LINKS_PER_IP {
+            return None;
+        }
+        *n += 1;
+        Some(IpGuard { owner: self, ip })
+    }
+}
+
+impl Drop for IpGuard<'_> {
+    fn drop(&mut self) {
+        let mut c = self.owner.counts.lock().unwrap();
+        if let Some(n) = c.get_mut(&self.ip) {
+            *n -= 1;
+            if *n == 0 {
+                c.remove(&self.ip);
+            }
+        }
+    }
+}
+
+static PER_IP: std::sync::LazyLock<PerIp> = std::sync::LazyLock::new(|| PerIp {
+    counts: Mutex::new(std::collections::HashMap::new()),
+});
+
+/// Random pause between 2 and 6 seconds.
+fn batch_pause() -> Duration {
+    let mut b = [0u8; 2];
+    let _ = getrandom::fill(&mut b);
+    Duration::from_millis(2000 + u64::from(u16::from_le_bytes(b)) % 4000)
+}
 
 fn beacon_socket() -> std::io::Result<UdpSocket> {
     let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
@@ -67,15 +123,20 @@ pub async fn run(shared: Arc<Shared>, my_nonce: Nonce) {
     // Accept incoming LAN connections.
     let acc_shared = shared.clone();
     let accept = async move {
-        while let Ok((stream, _)) = listener.accept().await {
+        while let Ok((stream, addr)) = listener.accept().await {
+            // Only neighbours on the local network, and a few links each.
+            if !is_local(addr.ip()) {
+                continue;
+            }
+            let Some(guard) = PER_IP.take(addr.ip()) else {
+                continue;
+            };
             let _ = stream.set_nodelay(true);
-            tokio::spawn(run_connection(
-                acc_shared.clone(),
-                stream,
-                PeerKind::Lan,
-                my_nonce,
-                None,
-            ));
+            let shared = acc_shared.clone();
+            tokio::spawn(async move {
+                run_connection(shared, stream, PeerKind::Lan, my_nonce, None).await;
+                drop(guard);
+            });
         }
     };
 
@@ -100,10 +161,20 @@ pub async fn run(shared: Arc<Shared>, my_nonce: Nonce) {
         }
     };
 
-    // All three loops live in this one task, so aborting it stops them all.
+    // Announcements to neighbours go out in batches at random moments.
+    let flush_shared = shared.clone();
+    let flusher = async move {
+        loop {
+            tokio::time::sleep(batch_pause()).await;
+            flush_shared.flush_lan_haves();
+        }
+    };
+
+    // All four loops live in this one task, so aborting it stops them all.
     tokio::select! {
         _ = accept => {}
         _ = sender => {}
+        _ = flusher => {}
         _ = listen(shared, socket, my_nonce) => {}
     }
 }
@@ -120,7 +191,8 @@ async fn listen(shared: Arc<Shared>, socket: Arc<UdpSocket>, my_nonce: Nonce) {
         }
         let their: Nonce = buf[8..24].try_into().unwrap();
         let their_port = u16::from_be_bytes([buf[24], buf[25]]);
-        if their == my_nonce || my_nonce > their || their_port == 0 {
+        // A beacon only makes us dial a PipPop port on the local network.
+        if their == my_nonce || my_nonce > their || their_port < 1024 || !is_local(from.ip()) {
             continue;
         }
         if shared.has_peer_label(PeerKind::Lan, &hex(&their))

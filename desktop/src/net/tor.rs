@@ -14,6 +14,7 @@ use arti_client::config::pt::TransportConfigBuilder;
 use arti_client::config::{BridgeConfigBuilder, CfgPath, TorClientConfigBuilder};
 use arti_client::{TorClient, TorClientConfig};
 use futures::StreamExt;
+use pippop_core::MyPresence;
 use pippop_core::util::unix_now;
 use safelog::DisplayRedacted;
 use tor_cell::relaycell::msg::{Connected, End};
@@ -217,7 +218,15 @@ async fn instance(shared: &Arc<Shared>) -> Result<Arc<TorInstance>, String> {
             let nonce = *in_shared.tor_accepting.lock().unwrap();
             let port_ok = matches!(req.request(),
                 IncomingStreamRequest::Begin(b) if b.port().get() == ONION_PORT);
-            let Some(nonce) = nonce.filter(|_| port_ok) else {
+            // While invisible, nobody may knock: an answered connection
+            // would show that the app is running.
+            let invisible = in_shared
+                .node
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|n| n.engine.settings.presence == MyPresence::Invisible);
+            let Some(nonce) = nonce.filter(|_| port_ok && !invisible) else {
                 let _ = req.reject(End::new_misc()).await;
                 continue;
             };
