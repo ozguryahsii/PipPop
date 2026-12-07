@@ -1,11 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: app commands, events and confirmation dialogs only. File dialogs open from Rust.",
-  "windows": ["main"],
+  "description": "Main window: app commands, events and confirmation dialogs only. File dialogs open from Rust. The notification plugin's start-up script may only ask whether notifications are allowed; notifications themselves are sent from Rust.",
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:default",
     "dialog:allow-message",
-    "dialog:allow-ask"
+    "dialog:allow-ask",
+    "notification:allow-is-permission-granted"
   ]
 }
