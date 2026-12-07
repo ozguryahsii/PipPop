@@ -1,0 +1,69 @@
+name: ios
+
+# Builds the iPhone app as an unsigned .ipa. Apple only installs signed
+# apps, so the .ipa is signed on the user's side with a free Apple ID
+# (Sideloadly or AltStore, see README → iPhone).
+
+on:
+  push:
+    branches: ["claude/ios-app"]
+    paths:
+      - "core/**"
+      - "desktop/**"
+      - "Cargo.*"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    name: ios-ipa
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ios
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Install Tauri CLI and XcodeGen
+        run: |
+          npm install -g @tauri-apps/cli@2.13.0
+          brew list xcodegen > /dev/null 2>&1 || brew install xcodegen
+      - name: Read app version
+        id: version
+        run: echo "version=$(node -p "require('./desktop/tauri.conf.json').version")" >> "$GITHUB_OUTPUT"
+      # The Xcode project is generated fresh from tauri.conf.json and
+      # Info.ios.plist on every build; it is not kept in git.
+      - name: Generate Xcode project
+        working-directory: desktop
+        run: |
+          tauri ios init --ci
+          set=$(find gen/apple -type d -name AppIcon.appiconset | head -1)
+          cp icons/ios/*.png "$set/"
+      - name: Build unsigned .ipa
+        working-directory: desktop
+        run: tauri ios build --no-sign --ci
+      - name: Collect .ipa and SHA-256 fingerprint
+        id: ipa
+        run: |
+          src=$(find desktop/gen/apple/build -name "*.ipa" | head -1)
+          out="$RUNNER_TEMP/ipa"
+          mkdir -p "$out"
+          name="PipPop_${{ steps.version.outputs.version }}_iOS.ipa"
+          cp "$src" "$out/$name"
+          (cd "$out" && shasum -a 256 "$name" > SHA256SUMS.txt)
+          cat "$out/SHA256SUMS.txt"
+          cat "$out/SHA256SUMS.txt" >> "$GITHUB_STEP_SUMMARY"
+          echo "dir=$out" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: PipPop-${{ steps.version.outputs.version }}-ios-ipa
+          path: ${{ steps.ipa.outputs.dir }}
+          if-no-files-found: error

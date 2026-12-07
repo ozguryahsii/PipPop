@@ -16,6 +16,12 @@ const state = {
   imageCache: {}, // attachment id -> data URL
 };
 
+// iPhone / iPad: files are saved to the Files app, Tor bridges are not
+// available (iOS apps may not start helper programs).
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+document.documentElement.classList.toggle("ios", IOS);
+
 const key = (c) => JSON.stringify(c);
 const same = (a, b) => a && b && key(a) === key(b);
 
@@ -130,15 +136,21 @@ function shortTime(secs) {
 // Removes every message and name from the window (lock).
 function clearSensitive() {
   closeModal();
-  state.current = null;
+  closeChat();
   state.contacts = state.groups = state.convs = [];
   state.imageCache = {};
   $("messages").replaceChildren();
   $("conv-list").replaceChildren();
   $("requests").replaceChildren();
+  $("set-pane").replaceChildren();
+}
+
+// Back to the list (on a phone the list and the chat take turns).
+function closeChat() {
+  state.current = null;
   $("chat-view").classList.add("hidden");
   $("empty").classList.remove("hidden");
-  $("set-pane").replaceChildren();
+  $("main").classList.remove("in-chat");
 }
 
 function showScreen(id) {
@@ -473,6 +485,7 @@ async function openConversation(conv) {
   state.current = conv;
   $("empty").classList.add("hidden");
   $("chat-view").classList.remove("hidden");
+  $("main").classList.add("in-chat");
   renderConversations();
   renderChatHeader();
   const msgs = await call("messages", { conversation: conv });
@@ -568,7 +581,7 @@ async function openPhoto(a) {
 
 async function saveAttachment(a) {
   const saved = await call("save_attachment", { attachmentId: a.attachment_id, name: a.name });
-  if (saved) toast(L("Kaydedildi."));
+  if (saved) toast(IOS ? L("Kaydedildi: Dosyalar → iPhone'umda → PipPop.") : L("Kaydedildi."));
 }
 
 async function confirmDelete(m) {
@@ -775,9 +788,7 @@ function showGroupInfo(id) {
         if (!(await T.dialog.ask(L("Gruptan çıkmak istiyor musun?"), { kind: "warning" }))) return;
         await call("leave_group", { groupId: id });
         closeModal();
-        state.current = null;
-        $("chat-view").classList.add("hidden");
-        $("empty").classList.remove("hidden");
+        closeChat();
         refreshSidebar();
       } })));
 }
@@ -791,9 +802,7 @@ async function removeContact(token) {
   if (!(await T.dialog.ask(L("Kişi ve tüm sohbet bu cihazdan silinsin mi?"), { kind: "warning" }))) return;
   await contactAction(token, "remove");
   closeModal();
-  state.current = null;
-  $("chat-view").classList.add("hidden");
-  $("empty").classList.remove("hidden");
+  closeChat();
 }
 
 async function clearConversation() {
@@ -956,7 +965,7 @@ const PANES = {
       err.textContent = "";
       save.disabled = true;
       try {
-        await invoke("set_config", { lan: lan.checked, tor: tor.checked, receipts: state.settings.receipts, bridges: bridges.value });
+        await invoke("set_config", { lan: lan.checked, tor: tor.checked, receipts: state.settings.receipts, bridges: IOS ? "" : bridges.value });
         Object.assign(c, { lan: lan.checked, tor: tor.checked });
         toast(L("Ağ ayarları kaydedildi."));
       } catch (e) {
@@ -970,7 +979,7 @@ const PANES = {
       group(
         row(L("Yerel ağ"), L("Aynı Wi-Fi ya da kablodaki PipPop'larla doğrudan konuş. Ağdaki herkes PipPop kullandığını görebilir; güvenmediğin ağlarda kapat."), lan),
         row(L("Tor"), L("Uzaktaki kişilerine IP adresin gizli kalarak ulaş."), tor),
-        el("div", { cls: "r block bridges" },
+        IOS ? null : el("div", { cls: "r block bridges" },
           el("div", { cls: "t" }, el("b", { text: L("Tor köprüleri") }),
             el("span", { text: L("Tor'a bağlanamıyorsan WebTunnel köprüsü ekle; trafiğin sıradan bir web sitesi ziyareti gibi görünür. Köprü almak için bridges.torproject.org (\"webtunnel\") ya da Telegram'da @GetBridgesBot. Her satıra bir köprü.") })),
           bridges)),
@@ -1048,7 +1057,7 @@ function showBackup() {
       const saved = await invoke("export_backup", { fileName: L("pippop-yedek-{d}.pipbackup", { d }), backupPassword: bp.p1.value, includeFiles: filesBox.checked });
       if (!saved) return;
       closeModal();
-      toast(L("Şifreli yedek kaydedildi."));
+      toast(IOS ? L("Şifreli yedek kaydedildi: Dosyalar → iPhone'umda → PipPop.") : L("Şifreli yedek kaydedildi."));
     } catch (e) {
       err.textContent = String(e);
     } finally {
@@ -1197,6 +1206,11 @@ $("add-contact-btn").append(icon("user-plus", 18));
 $("new-group-btn").append(icon("users", 18));
 $("settings-btn").append(icon("settings", 18));
 $("chat-menu-btn").append(icon("ellipsis", 18));
+$("chat-back").append(icon("chevron-left", 22));
+$("chat-back").addEventListener("click", () => {
+  closeChat();
+  renderConversations();
+});
 $("attach-btn").append(icon("paperclip", 18));
 $("send-btn").prepend(icon("send", 15));
 $("timer-ic").replaceWith(icon("timer", 14));

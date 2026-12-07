@@ -88,6 +88,13 @@ fn config(shared: &Shared) -> Result<TorClientConfig, String> {
     b.address_filter().allow_onion_addrs(true);
 
     let bridges = shared.config.lock().unwrap().bridges.clone();
+    // iOS apps may not start helper programs, and the bridge helper is one.
+    if cfg!(target_os = "ios") && !bridges.is_empty() {
+        return Err(t(
+            "iPhone'da Tor köprüleri henüz desteklenmiyor. Ayarlar → Ağ'dan köprüleri sil.",
+            "Tor bridges aren't supported on iPhone yet. Remove them in Settings → Network.",
+        ));
+    }
     if !bridges.is_empty() {
         let helper = lyrebird_path().ok_or_else(|| {
             t(

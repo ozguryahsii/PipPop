@@ -42,6 +42,34 @@ async fn open_dialog(
     rx.await.ok().flatten()
 }
 
+/// iOS has no "save as" window that hands back a writable path. Files go
+/// to the app's Documents folder instead, which the Files app shows as
+/// "On My iPhone → PipPop" (see Info.ios.plist).
+#[cfg(target_os = "ios")]
+async fn save_dialog(
+    app: &AppHandle,
+    file_name: &str,
+    _filter: Option<(String, &[&str])>,
+) -> Option<std::path::PathBuf> {
+    use tauri::Manager;
+    let dir = app.path().document_dir().ok()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = std::path::Path::new(file_name);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
+    let ext = path.extension().and_then(|s| s.to_str());
+    (1..1000)
+        .map(|n| {
+            let name = match (n, ext) {
+                (1, _) => file_name.to_owned(),
+                (n, Some(e)) => format!("{stem} ({n}).{e}"),
+                (n, None) => format!("{stem} ({n})"),
+            };
+            dir.join(name)
+        })
+        .find(|p| !p.exists())
+}
+
+#[cfg(not(target_os = "ios"))]
 async fn save_dialog(
     app: &AppHandle,
     file_name: &str,

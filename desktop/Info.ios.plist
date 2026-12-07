@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into the iOS app's Info.plist by `tauri ios build`. -->
+<plist version="1.0">
+<dict>
+	<!-- Saved files and backups appear in the Files app: On My iPhone → PipPop. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<!-- Asked once, when PipPop first looks for other PipPops on the Wi-Fi. -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>PipPop, aynı Wi-Fi'deki PipPop'larla doğrudan konuşmak için yerel ağı kullanır. / PipPop uses the local network to talk directly to PipPops on the same Wi-Fi.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Seçtiğin fotoğrafı şifreleyip göndermek için. / To encrypt and send the photo you choose.</string>
+	<key>UIRequiresFullScreen</key>
+	<true/>
+</dict>
+</plist>
