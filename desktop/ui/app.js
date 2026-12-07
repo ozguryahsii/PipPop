@@ -40,8 +40,38 @@ if (IOS) {
   window.addEventListener("unhandledrejection", (e) => show("Hata: " + (e.reason && (e.reason.message || e.reason))));
 }
 
-// iOS cannot block screenshots (Apple offers no way), but it tells the app
-// when the screen is recorded or mirrored: the content is hidden meanwhile.
+// iPhone screenshot guard (see desktop/src/ios_privacy.rs). Apple does not
+// document the trick it uses, so it must prove that taps still arrive: if
+// a session with the guard on ends without a single tap, the next start
+// turns it off. Turned on from Settings, it is undone after 10 s without
+// a tap.
+const shotGuard = {
+  on: () => IOS && localStorage.getItem("shotGuard") !== "off",
+  async apply(on) {
+    const ok = await invoke("set_screen_guard", { on }).catch(() => false);
+    if (on && ok) {
+      localStorage.setItem("shotGuardPending", "1");
+      const tapped = () => {
+        localStorage.removeItem("shotGuardPending");
+        for (const ev of ["touchstart", "pointerdown"]) document.removeEventListener(ev, tapped, true);
+      };
+      for (const ev of ["touchstart", "pointerdown"]) document.addEventListener(ev, tapped, true);
+    }
+    return ok;
+  },
+};
+if (IOS) {
+  if (localStorage.getItem("shotGuardPending") === "1") {
+    // The last start with the guard on never saw a tap: leave it off.
+    localStorage.removeItem("shotGuardPending");
+    localStorage.setItem("shotGuard", "off");
+    localStorage.setItem("shotGuardFailed", "1");
+  }
+  window.addEventListener("load", () => setTimeout(() => { if (shotGuard.on()) shotGuard.apply(true); }, 300));
+}
+
+// iOS tells the app when the screen is recorded or mirrored: the content
+// is hidden meanwhile.
 if (IOS) {
   setInterval(async () => {
     const on = await invoke("screen_captured").catch(() => false);
@@ -934,6 +964,26 @@ const PANES = {
         row(L("Otomatik kilit"), L("Mesajlar kilitliyken de gelmeye devam eder."),
           choice([[5, L("5 dakika")], [15, L("15 dakika")], [60, L("1 saat")], [0, L("Kapalı")]], c.auto_lock_mins,
             (v) => saveSecurity({ auto_lock_mins: Number(v) }))),
+        IOS ? row(L("Ekran görüntüsünü engelle"), L("Ekran görüntüsünde ve kayıtta PipPop boş görünür."),
+          toggle(shotGuard.on(), async (on) => {
+            localStorage.setItem("shotGuard", on ? "on" : "off");
+            localStorage.removeItem("shotGuardFailed");
+            const ok = await shotGuard.apply(on);
+            if (!on) return;
+            if (!ok) {
+              localStorage.setItem("shotGuard", "off");
+              toast(L("Bu iPhone'da ekran görüntüsü engellenemiyor."));
+              return;
+            }
+            toast(L("Açıldı. Dokunabildiğini göstermek için ekrana bir kez dokun."));
+            setTimeout(async () => {
+              if (localStorage.getItem("shotGuardPending") !== "1") return;
+              await shotGuard.apply(false);
+              localStorage.removeItem("shotGuardPending");
+              localStorage.setItem("shotGuard", "off");
+              toast(L("Dokunma algılanmadı, ekran görüntüsü engeli kapatıldı."));
+            }, 10000);
+          })) : null,
         row(L("Arka planda gizle"), L("Başka pencereye geçince içerik bulanıklaşır."),
           toggle(c.blur, (on) => saveSecurity({ blur: on }))),
         row(L("Şimdi kilitle"), L("Ağ durur, anahtarlar bellekten silinir."),
@@ -1256,6 +1306,10 @@ async function boot() {
   });
   const st = await invoke("status");
   await initLang(st.config.lang);
+  if (localStorage.getItem("shotGuardFailed") === "1") {
+    localStorage.removeItem("shotGuardFailed");
+    toast(L("Ekran görüntüsü engeli bu iPhone'da dokunmayı bozdu ve kapatıldı."));
+  }
   if (st.unlocked) showMain();
   else showLock();
 }

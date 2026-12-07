@@ -221,6 +221,21 @@ pub fn screen_captured() -> bool {
     false
 }
 
+/// iPhone: keeps the app out of screenshots (see ios_privacy.rs). Returns
+/// whether the guard is on afterwards; always false elsewhere (the desktop
+/// uses `contentProtected` in tauri.conf.json). Not async: UIKit must be
+/// called on the main thread, where such commands run.
+#[tauri::command]
+pub fn set_screen_guard(window: tauri::WebviewWindow, on: bool) -> bool {
+    #[cfg(target_os = "ios")]
+    return crate::ios_privacy::set_screen_guard(&window, on);
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (window, on);
+        false
+    }
+}
+
 /// The window was used: restarts the idle timer of the automatic lock.
 #[tauri::command]
 pub fn touch(state: S<'_>) {

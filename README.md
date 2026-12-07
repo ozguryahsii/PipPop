@@ -183,8 +183,12 @@ kurtarma kelimelerin varsa geri dönebilirsin.
   `WDA_EXCLUDEFROMCAPTURE`, macOS'ta `NSWindowSharingNone`. Çoğu araçta pencere
   siyah/boş görünür, ama macOS 15 ve sonrasındaki bazı kayıt araçları bunu
   yok sayabilir; telefonla ekran fotoğrafını hiçbir şey engelleyemez.
-  iPhone'da ekran görüntüsü engellenemez (Apple buna izin vermiyor); ekran
-  kaydı, AirPlay ya da yansıtma sırasında ise içerik gizlenir.
+  iPhone'da bunun için resmî bir ayar yok; PipPop, WhatsApp ve Instagram'ın
+  tek gösterimlik medyada kullandığı yolu kullanır (iOS'un ekran görüntüsünde
+  boş bıraktığı parola alanı katmanı). Apple bunu belgelemediği için uygulama
+  dokunmaların hâlâ çalıştığını denetler; çalışmazsa engeli kendisi kapatır
+  (Ayarlar → Kilit → Ekran görüntüsünü engelle). Ekran kaydı, AirPlay ya da
+  yansıtma sırasında içerik ayrıca gizlenir.
 - **Arka planda gizle** (isteğe bağlı): Başka pencereye geçince içerik
   bulanıklaşır. iPhone'da her zaman açıktır: uygulama değiştiricideki
   önizlemede içerik okunmaz.
