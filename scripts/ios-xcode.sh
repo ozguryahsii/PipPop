@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# PipPop'u Xcode ile kendi iPhone'una kurar. Mac'te, Terminal'de çalıştır:
+#
+#   cd ~/PipPop && git checkout claude/ios-app && git pull
+#   ./scripts/ios-xcode.sh          # derle ve bağlı iPhone'a kur
+#   ./scripts/ios-xcode.sh open     # Xcode'u aç, oradan ▶ ile kur
+#
+# Eksik araçları (Rust, Node, XcodeGen) kendisi kurar. Xcode'u ve
+# Homebrew'u kurmaz: onlar için ne yapacağını yazar ve durur.
+# Ayrıntılar: docs/IPHONE-XCODE.md
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+ROOT=$PWD
+TAURI_VERSION=2.13.0
+
+say()  { printf '\n\033[1m==> %s\033[0m\n' "$1"; }
+stop() { printf '\n\033[31m%s\033[0m\n' "$1" >&2; exit 1; }
+
+[ "$(uname)" = Darwin ] || stop "Bu betik yalnızca Mac'te çalışır."
+
+say "1/6 Xcode"
+if [ ! -d /Applications/Xcode.app ]; then
+  stop "Xcode yok. App Store'dan Xcode'u kur, bir kez aç (ek bileşenleri kurmasına izin ver), sonra bu betiği tekrar çalıştır."
+fi
+if ! xcrun --sdk iphoneos --show-sdk-path > /dev/null 2>&1; then
+  stop "Xcode'un iPhone bileşenleri eksik. Şunu çalıştır, sonra tekrar dene:
+  sudo xcode-select -s /Applications/Xcode.app/Contents/Developer && sudo xcodebuild -runFirstLaunch"
+fi
+echo "Xcode hazır: $(xcodebuild -version | head -1)"
+
+say "2/6 Homebrew, Node, XcodeGen"
+if ! command -v brew > /dev/null; then
+  stop "Homebrew yok. https://brew.sh adresindeki tek satırlık komutla kur, sonra bu betiği tekrar çalıştır."
+fi
+command -v node > /dev/null || brew install node
+command -v xcodegen > /dev/null || brew install xcodegen
+echo "Node $(node --version), XcodeGen $(xcodegen --version 2>/dev/null | tail -1)"
+
+say "3/6 Rust"
+if ! command -v cargo > /dev/null && [ -f "$HOME/.cargo/env" ]; then
+  # shellcheck disable=SC1091
+  . "$HOME/.cargo/env"
+fi
+if ! command -v rustup > /dev/null; then
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+  # shellcheck disable=SC1091
+  . "$HOME/.cargo/env"
+fi
+rustup update stable --no-self-update > /dev/null
+rustup target add aarch64-apple-ios > /dev/null
+echo "$(rustc --version), iPhone hedefi kurulu"
+
+TAURI=(npx --yes "@tauri-apps/cli@$TAURI_VERSION")
+CONFIG=()
+if [ -n "${PIPPOP_BUNDLE_ID:-}" ]; then
+  # Apple bu kimliği başka bir hesaba verdiyse kendine ait bir tane seç,
+  # örn. PIPPOP_BUNDLE_ID=com.adin.pippop ./scripts/ios-xcode.sh
+  CONFIG=(--config "{\"identifier\":\"$PIPPOP_BUNDLE_ID\"}")
+fi
+
+say "4/6 Xcode projesi"
+cd "$ROOT/desktop"
+if [ ! -d gen/apple ]; then
+  "${TAURI[@]}" ios init ${CONFIG[@]+"${CONFIG[@]}"}
+fi
+icons=$(find gen/apple -type d -name AppIcon.appiconset | head -1)
+[ -n "$icons" ] && cp icons/ios/*.png "$icons/"
+echo "Proje: desktop/gen/apple"
+
+say "5/6 İmza (ücretsiz Apple ID)"
+if [ -z "${APPLE_DEVELOPMENT_TEAM:-}" ] &&
+   ! security find-identity -v -p codesigning 2>/dev/null | grep -q "Apple Development"; then
+  stop "Bu Mac'te imza sertifikası yok. Bir kez şunu yap:
+  1) Xcode → Settings (⌘,) → Accounts → + → Apple ID ile giriş yap.
+  2) Listeden '(Personal Team)' satırını seç → Manage Certificates… → + → Apple Development.
+  Sonra bu betiği tekrar çalıştır."
+fi
+security find-identity -v -p codesigning | grep "Apple Development" | head -3 || true
+
+say "6/6 Derle ve iPhone'a kur"
+echo "iPhone kabloyla bağlı ve kilidi açık olsun. İlk seferde telefonda 'Bu bilgisayara güven' de."
+if [ "${1:-}" = open ]; then
+  echo "Xcode açılıyor. Üstten iPhone'unu seç, ▶ (Run) düğmesine bas."
+  echo "Xcode derlerken bu pencere açık kalmalı; bitince Ctrl+C."
+  "${TAURI[@]}" ios run --release --open ${CONFIG[@]+"${CONFIG[@]}"}
+else
+  "${TAURI[@]}" ios run --release --no-watch ${CONFIG[@]+"${CONFIG[@]}"}
+fi

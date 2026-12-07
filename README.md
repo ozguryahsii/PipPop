@@ -83,6 +83,9 @@ iPhone'da bilmen gerekenler:
   klasörüne gider.
 - Ekran kaydı engeli iPhone'da yok.
 
+**Mac'in varsa (önerilen):** Xcode ile doğrudan kendi iPhone'una kur, tek
+komutla: [docs/IPHONE-XCODE.md](docs/IPHONE-XCODE.md).
+
 ### İki kişiyle deneme
 
 1. İki bilgisayara kurun, ikisinde de parola belirleyip hesap açın.

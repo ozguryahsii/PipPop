@@ -18,7 +18,21 @@ permissions:
   contents: read
 
 jobs:
+  # No installer is built while a known vulnerability is open (reviewed
+  # exceptions, with reasons, are in .cargo/audit.toml).
+  audit:
+    name: Known vulnerabilities (cargo audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked --version 0.23.0
+      - name: Audit Cargo.lock
+        run: cargo audit
+
   ipa:
+    needs: audit
     name: ios-ipa
     runs-on: macos-latest
     steps:
