@@ -16,7 +16,8 @@ use objc2::{class, msg_send};
 static DONE: AtomicBool = AtomicBool::new(false);
 
 pub fn protect(window: &tauri::WebviewWindow) {
-    if DONE.load(Ordering::SeqCst) {
+    // Build with PIPPOP_NO_SCREEN_GUARD=1 to leave this out (for testing).
+    if option_env!("PIPPOP_NO_SCREEN_GUARD").is_some() || DONE.load(Ordering::SeqCst) {
         return;
     }
     let _ = window.with_webview(|w| {

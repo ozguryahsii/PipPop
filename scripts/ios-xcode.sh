@@ -103,6 +103,11 @@ icons=$(find gen/apple -type d -name AppIcon.appiconset | head -1)
 echo "Proje: desktop/gen/apple"
 
 say "6/6 Derle ve iPhone'a kur"
+echo "Sürüm: $(git -C "$ROOT" log -1 --format='%h %s')"
+if [ -n "${PIPPOP_NO_SCREEN_GUARD:-}" ]; then
+  echo "Ekran görüntüsü koruması bu derlemede KAPALI (deneme)."
+  export PIPPOP_NO_SCREEN_GUARD
+fi
 echo "iPhone kabloyla bağlı ve kilidi açık olsun. İlk seferde telefonda 'Bu bilgisayara güven' de."
 if [ "${1:-}" = open ]; then
   echo "Xcode açılıyor. Üstten iPhone'unu seç, ▶ (Run) düğmesine bas."
