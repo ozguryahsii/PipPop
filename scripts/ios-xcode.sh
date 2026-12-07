@@ -4,6 +4,7 @@
 #   cd ~/PipPop && git checkout claude/ios-app && git pull
 #   ./scripts/ios-xcode.sh          # derle ve bağlı iPhone'a kur
 #   ./scripts/ios-xcode.sh open     # Xcode'u aç, oradan ▶ ile kur
+#   ./scripts/ios-xcode.sh debug    # test derlemesi: kayıtlar ve Safari Web Denetçisi
 #
 # Eksik araçları (Rust, Node, XcodeGen) kendisi kurar. Xcode'u ve
 # Homebrew'u kurmaz: onlar için ne yapacağını yazar ve durur.
@@ -109,7 +110,13 @@ if [ -n "${PIPPOP_NO_SCREEN_GUARD:-}" ]; then
   export PIPPOP_NO_SCREEN_GUARD
 fi
 echo "iPhone kabloyla bağlı ve kilidi açık olsun. İlk seferde telefonda 'Bu bilgisayara güven' de."
-if [ "${1:-}" = open ]; then
+if [ "${1:-}" = debug ]; then
+  echo "Test derlemesi: uygulamanın kayıtları bu pencerede akar."
+  echo "Sayfa hatalarını görmek için: iPhone Ayarlar → Uygulamalar → Safari → İleri Düzey → Web Denetçisi açık;"
+  echo "Mac'te Safari → Ayarlar → İleri Düzey → 'Web geliştiricileri için özellikleri göster';"
+  echo "sonra Safari menüsü Geliştir → (iPhone'un) → PipPop → Konsol."
+  "${TAURI[@]}" ios run --no-watch ${CONFIG[@]+"${CONFIG[@]}"}
+elif [ "${1:-}" = open ]; then
   echo "Xcode açılıyor. Üstten iPhone'unu seç, ▶ (Run) düğmesine bas."
   echo "Xcode derlerken bu pencere açık kalmalı; bitince Ctrl+C."
   "${TAURI[@]}" ios run --release --open ${CONFIG[@]+"${CONFIG[@]}"}

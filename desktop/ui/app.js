@@ -22,6 +22,24 @@ const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 document.documentElement.classList.toggle("ios", IOS);
 
+// iPhone (test builds): an unexpected error is shown on screen, since there
+// is no console to read it from.
+if (IOS) {
+  const show = (msg) => {
+    let bar = document.getElementById("ios-error");
+    if (!bar) {
+      bar = document.createElement("pre");
+      bar.id = "ios-error";
+      bar.style.cssText = "position:fixed;left:8px;right:8px;bottom:8px;z-index:99;margin:0;padding:8px;" +
+        "background:#b91c1c;color:#fff;font-size:11px;white-space:pre-wrap;border-radius:6px;pointer-events:none";
+      document.body.appendChild(bar);
+    }
+    bar.textContent = (bar.textContent + "\n" + msg).trim().slice(-600);
+  };
+  window.addEventListener("error", (e) => show("Hata: " + e.message + " (" + (e.filename || "").split("/").pop() + ":" + e.lineno + ")"));
+  window.addEventListener("unhandledrejection", (e) => show("Hata: " + (e.reason && (e.reason.message || e.reason))));
+}
+
 // iOS has no window setting that blocks screenshots (the desktop has one):
 // the app asks for its own protection once the page is up. The call is
 // repeated when the app comes back, in case iOS was not ready the first time.
