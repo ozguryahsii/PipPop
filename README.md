@@ -183,8 +183,13 @@ kurtarma kelimelerin varsa geri dönebilirsin.
   `WDA_EXCLUDEFROMCAPTURE`, macOS'ta `NSWindowSharingNone`. Çoğu araçta pencere
   siyah/boş görünür, ama macOS 15 ve sonrasındaki bazı kayıt araçları bunu
   yok sayabilir; telefonla ekran fotoğrafını hiçbir şey engelleyemez.
+  iPhone'da bunun için bir sistem ayarı yok: uygulama içeriğini, iOS'un
+  ekran görüntüsünde ve kayıtta boş bıraktığı parola alanı katmanına taşır.
+  Apple'ın resmî bir yolu olmadığı için gelecekteki bir iOS sürümü bunu
+  bozabilir; ekran görüntüsü alıp boş çıktığını kendin kontrol et.
 - **Arka planda gizle** (isteğe bağlı): Başka pencereye geçince içerik
-  bulanıklaşır.
+  bulanıklaşır. iPhone'da her zaman açıktır: uygulama değiştiricideki
+  önizlemede içerik okunmaz.
 
 ### Kişi doğrulama
 

@@ -51,3 +51,8 @@ zxcvbn = "3"
 [features]
 # Passed by `tauri build`; enables the production build of the webview.
 custom-protocol = ["tauri/custom-protocol"]
+
+[target.'cfg(target_os = "ios")'.dependencies]
+# Native calls for the iPhone screenshot protection (src/ios_privacy.rs);
+# the same version Tauri itself uses there.
+objc2 = "0.6"

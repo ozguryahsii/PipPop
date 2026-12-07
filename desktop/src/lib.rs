@@ -5,6 +5,8 @@
 
 mod commands;
 mod i18n;
+#[cfg(target_os = "ios")]
+mod ios_privacy;
 mod net;
 mod security;
 mod state;
@@ -142,6 +144,7 @@ pub fn run() {
             commands::wipe_everything,
             commands::password_strength,
             commands::touch,
+            commands::protect_screen,
             commands::set_security,
             commands::set_theme,
             commands::set_receipts,

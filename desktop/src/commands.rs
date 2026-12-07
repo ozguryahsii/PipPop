@@ -209,6 +209,17 @@ pub fn password_strength(password: String) -> crate::security::Strength {
     crate::security::strength(&password)
 }
 
+/// Keeps the window out of screenshots and screen recordings. The desktop
+/// does this from tauri.conf.json (`contentProtected`); iOS needs it done by
+/// hand once the page is on screen.
+#[tauri::command]
+pub fn protect_screen(window: tauri::WebviewWindow) {
+    #[cfg(target_os = "ios")]
+    crate::ios_privacy::protect(&window);
+    #[cfg(not(target_os = "ios"))]
+    let _ = window;
+}
+
 /// The window was used: restarts the idle timer of the automatic lock.
 #[tauri::command]
 pub fn touch(state: S<'_>) {

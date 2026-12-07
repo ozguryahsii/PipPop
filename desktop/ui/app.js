@@ -22,6 +22,15 @@ const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 document.documentElement.classList.toggle("ios", IOS);
 
+// iOS has no window setting that blocks screenshots (the desktop has one):
+// the app asks for its own protection once the page is up. The call is
+// repeated when the app comes back, in case iOS was not ready the first time.
+if (IOS) {
+  const protect = () => invoke("protect_screen").catch(() => {});
+  window.addEventListener("load", () => setTimeout(protect, 300));
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) protect(); });
+}
+
 const key = (c) => JSON.stringify(c);
 const same = (a, b) => a && b && key(a) === key(b);
 
@@ -1154,12 +1163,15 @@ for (const ev of ["mousemove", "mousedown", "keydown", "wheel", "touchstart"]) {
   }, { passive: true });
 }
 
+// On iPhone the content is always hidden while the app is in the background,
+// so the picture in the app switcher shows nothing readable.
 function setBlurred(on) {
-  document.body.classList.toggle("blurred", on && !!state.blur && $("lock").classList.contains("hidden"));
+  document.body.classList.toggle("blurred", on && (IOS || !!state.blur) && $("lock").classList.contains("hidden"));
 }
 window.addEventListener("blur", () => setBlurred(true));
 window.addEventListener("focus", () => setBlurred(false));
 document.addEventListener("visibilitychange", () => setBlurred(document.hidden));
+window.addEventListener("pagehide", () => setBlurred(true));
 
 // ─────────────────────────────── live events ───────────────────────────────
 
