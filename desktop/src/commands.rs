@@ -209,15 +209,16 @@ pub fn password_strength(password: String) -> crate::security::Strength {
     crate::security::strength(&password)
 }
 
-/// Keeps the window out of screenshots and screen recordings. The desktop
-/// does this from tauri.conf.json (`contentProtected`); iOS needs it done by
-/// hand once the page is on screen.
+/// True while the screen is recorded or mirrored (iPhone; the page then
+/// hides its content). The desktop blocks capture with `contentProtected`
+/// in tauri.conf.json instead, so there this is always false. Not async:
+/// iOS answers this only on the main thread, where such commands run.
 #[tauri::command]
-pub fn protect_screen(window: tauri::WebviewWindow) {
+pub fn screen_captured() -> bool {
     #[cfg(target_os = "ios")]
-    crate::ios_privacy::protect(&window);
+    return crate::ios_privacy::screen_captured();
     #[cfg(not(target_os = "ios"))]
-    let _ = window;
+    false
 }
 
 /// The window was used: restarts the idle timer of the automatic lock.

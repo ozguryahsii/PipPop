@@ -144,7 +144,7 @@ pub fn run() {
             commands::wipe_everything,
             commands::password_strength,
             commands::touch,
-            commands::protect_screen,
+            commands::screen_captured,
             commands::set_security,
             commands::set_theme,
             commands::set_receipts,

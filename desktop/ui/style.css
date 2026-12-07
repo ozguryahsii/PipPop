@@ -224,6 +224,8 @@ li.active .av .dot { border-color: var(--tint); }
 
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--toast); color: var(--toast-text); padding: 9px 14px; border-radius: 4px; z-index: 20; max-width: 80vw; }
 body.blurred #main, body.blurred #settings, body.blurred #modal { filter: blur(18px); }
+/* iPhone: the screen is being recorded or mirrored. */
+body.captured > * { visibility: hidden; }
 .r .t b.danger { color: var(--danger); }
 
 /* ─────────────────────────── phone ───────────────────────────

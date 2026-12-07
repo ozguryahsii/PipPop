@@ -40,13 +40,13 @@ if (IOS) {
   window.addEventListener("unhandledrejection", (e) => show("Hata: " + (e.reason && (e.reason.message || e.reason))));
 }
 
-// iOS has no window setting that blocks screenshots (the desktop has one):
-// the app asks for its own protection once the page is up. The call is
-// repeated when the app comes back, in case iOS was not ready the first time.
+// iOS cannot block screenshots (Apple offers no way), but it tells the app
+// when the screen is recorded or mirrored: the content is hidden meanwhile.
 if (IOS) {
-  const protect = () => invoke("protect_screen").catch(() => {});
-  window.addEventListener("load", () => setTimeout(protect, 300));
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) protect(); });
+  setInterval(async () => {
+    const on = await invoke("screen_captured").catch(() => false);
+    document.body.classList.toggle("captured", !!on);
+  }, 1000);
 }
 
 const key = (c) => JSON.stringify(c);
