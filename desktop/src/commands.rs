@@ -263,6 +263,64 @@ pub async fn set_security(state: S<'_>, auto_lock_mins: u32, wipe_after: u32, bl
     Ok(())
 }
 
+/// New-message notifications: "off", "generic" or "sender".
+#[tauri::command]
+pub async fn set_notify(app: tauri::AppHandle, state: S<'_>, mode: String) -> R<bool> {
+    if state.is_screen_locked() {
+        return Err(t("Uygulama kilitli.", "The app is locked."));
+    }
+    if !matches!(mode.as_str(), "off" | "generic" | "sender") {
+        return Err(t("Geçersiz ayar.", "Invalid setting."));
+    }
+    let on = mode != "off";
+    state.config.lock().unwrap().notify = mode;
+    state.save_config();
+    Ok(!on || notify_permission(app).await)
+}
+
+/// Asks the system for permission to show notifications (once; iPhone and
+/// macOS ask the user). True when they may be shown.
+#[tauri::command]
+pub async fn notify_permission(app: tauri::AppHandle) -> bool {
+    use tauri_plugin_notification::{NotificationExt, PermissionState};
+    let n = app.notification();
+    match n.permission_state() {
+        Ok(PermissionState::Granted) => true,
+        Ok(PermissionState::Denied) => false,
+        _ => matches!(n.request_permission(), Ok(PermissionState::Granted)),
+    }
+}
+
+/// One reading of where this device is, for "Send location".
+#[tauri::command]
+pub async fn current_location(app: tauri::AppHandle, state: S<'_>) -> R<crate::location::Position> {
+    if state.is_screen_locked() {
+        return Err(t("Uygulama kilitli.", "The app is locked."));
+    }
+    crate::location::current(&app).await
+}
+
+/// Opens a received location in the system's map (Apple Maps on Apple
+/// devices, OpenStreetMap elsewhere). Only numbers come from the window:
+/// the address is built here.
+#[tauri::command]
+pub fn open_map(app: tauri::AppHandle, lat: f64, lon: f64) -> R<()> {
+    use tauri_plugin_opener::OpenerExt;
+    if !(lat.is_finite() && lon.is_finite() && lat.abs() <= 90.0 && lon.abs() <= 180.0) {
+        return Err(t("Geçersiz konum.", "Invalid location."));
+    }
+    let url = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        format!("https://maps.apple.com/?ll={lat:.7},{lon:.7}&q={lat:.7},{lon:.7}")
+    } else {
+        format!(
+            "https://www.openstreetmap.org/?mlat={lat:.7}&mlon={lon:.7}#map=18/{lat:.7}/{lon:.7}"
+        )
+    };
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|_| t("Harita açılamadı.", "The map could not be opened."))
+}
+
 /// Dark / light / follow the system. Works on the lock screen too.
 #[tauri::command]
 pub fn set_theme(state: S<'_>, theme: String) -> R<()> {

@@ -7,6 +7,7 @@ mod commands;
 mod i18n;
 #[cfg(target_os = "ios")]
 mod ios_privacy;
+mod location;
 mod net;
 mod security;
 mod state;
@@ -68,8 +69,14 @@ pub fn run() {
     // own post-quantum protection lives in the message envelope.)
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init());
+    // iPhone: Core Location through Tauri's plugin (see location.rs).
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_geolocation::init());
+    builder
         .setup(|app| {
             let dir = data_dir(app);
             std::fs::create_dir_all(&dir)?;
@@ -86,6 +93,11 @@ pub fn run() {
         .on_window_event(|window, event| {
             let shared = window.state::<Arc<Shared>>().inner().clone();
             match event {
+                tauri::WindowEvent::Focused(focused) => {
+                    shared
+                        .in_front
+                        .store(*focused, std::sync::atomic::Ordering::Relaxed);
+                }
                 tauri::WindowEvent::CloseRequested { .. } => {
                     tauri::async_runtime::block_on(shared.save_if_dirty());
                 }
@@ -94,10 +106,16 @@ pub fn run() {
                 // usually dead: open them again.
                 #[cfg(mobile)]
                 tauri::WindowEvent::Suspended => {
+                    shared
+                        .in_front
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
                     tauri::async_runtime::block_on(shared.save_if_dirty());
                 }
                 #[cfg(mobile)]
                 tauri::WindowEvent::Resumed => {
+                    shared
+                        .in_front
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
                     tauri::async_runtime::spawn(async move {
                         if shared.node.lock().await.is_some() {
                             shared.stop_network();
@@ -146,6 +164,10 @@ pub fn run() {
             commands::touch,
             commands::screen_captured,
             commands::set_screen_guard,
+            commands::set_notify,
+            commands::notify_permission,
+            commands::current_location,
+            commands::open_map,
             commands::set_security,
             commands::set_theme,
             commands::set_receipts,

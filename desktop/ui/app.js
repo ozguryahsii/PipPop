@@ -410,6 +410,11 @@ async function showMain() {
   setPresenceUi(st.presence || "online");
   renderNet(st.net);
   await refreshSidebar();
+  // Ask for notification permission once (iPhone and macOS show a prompt).
+  if ((st.config.notify || "generic") !== "off" && !localStorage.getItem("notifyAsked")) {
+    localStorage.setItem("notifyAsked", "1");
+    invoke("notify_permission").catch(() => {});
+  }
 }
 
 let netSeq = -1;
@@ -505,10 +510,36 @@ function renderRequests() {
   }
 }
 
+// A location is sent as a plain text message holding a geo: URI (RFC 5870),
+// e.g. "geo:41.0082376,28.9783589;u=5". Older PipPop versions simply show
+// the text; newer ones draw a location card.
+function parseGeo(text) {
+  const m = /^geo:(-?\d{1,2}(?:\.\d{1,10})?),(-?\d{1,3}(?:\.\d{1,10})?)(?:;u=(\d{1,7}(?:\.\d{1,3})?))?$/.exec(text);
+  if (!m) return null;
+  const lat = Number(m[1]), lon = Number(m[2]);
+  if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  return { lat, lon, accuracy: m[3] === undefined ? null : Number(m[3]), text: m[1] + ", " + m[2] };
+}
+
+function renderLocation(g) {
+  const card = el("div", { cls: "loc" },
+    el("div", { cls: "loc-head" }, icon("map-pin", 16), el("b", { text: L("Konum") })),
+    el("div", { cls: "loc-coords", text: g.text }),
+    g.accuracy === null ? null : el("div", { cls: "muted small", text: L("Doğruluk: ±{m} m", { m: Math.round(g.accuracy) }) }),
+    el("div", { cls: "loc-actions" },
+      el("button", { text: L("Haritada aç"), onclick: () => call("open_map", { lat: g.lat, lon: g.lon }) }),
+      el("button", { text: L("Kopyala"), onclick: async () => {
+        await navigator.clipboard.writeText(g.text);
+        toast(L("Koordinatlar kopyalandı."));
+      } })));
+  return card;
+}
+
 function previewOf(m) {
   if (!m) return L("Henüz mesaj yok");
   const who = m.from ? "" : L("Sen: ");
   const c = m.content;
+  if (c.Text !== undefined && parseGeo(c.Text)) return who + "📍 " + L("Konum");
   if (c.Text !== undefined) return who + c.Text;
   if (c.Attachment) return who + (c.Attachment.mime.startsWith("image/") ? L("Fotoğraf") : c.Attachment.name);
   if (c.TimerChanged) return L("Kaybolan mesajlar: {t}", { t: timerLabel(c.TimerChanged.secs) });
@@ -585,7 +616,9 @@ function renderMessage(m) {
   const box = el("div", { cls: "msg" + (m.from ? "" : " mine") });
   box.dataset.id = m.id;
   if (m.from && state.current && state.current.Group) box.append(el("div", { cls: "from", text: contactName(m.from) }));
-  if (c.Text !== undefined) box.append(document.createTextNode(c.Text));
+  const geo = c.Text !== undefined ? parseGeo(c.Text) : null;
+  if (geo) box.append(renderLocation(geo));
+  else if (c.Text !== undefined) box.append(document.createTextNode(c.Text));
   if (c.Attachment) box.append(renderAttachment(m, c.Attachment));
   const meta = [fmtTime(m.sent_at)];
   if (!m.from) meta.push(m.status === "Delivered" ? "✓✓" : "✓");
@@ -695,6 +728,28 @@ $("attach-btn").addEventListener("click", async () => {
   if (!m) return;
   appendMessage(m);
   refreshSidebar();
+});
+$("loc-btn").addEventListener("click", async () => {
+  if (!state.current) return;
+  const conversation = state.current;
+  const ok = await T.dialog.ask(
+    L("Şu anki konumun, en hassas koordinatlarıyla bu sohbete gönderilsin mi? Konumu bulmak için cihazın konum servisi kullanılır."),
+    { title: L("Konum gönder") });
+  if (!ok) return;
+  const btn = $("loc-btn");
+  btn.disabled = true;
+  toast(L("Konum alınıyor…"));
+  try {
+    const p = await call("current_location");
+    const text = `geo:${p.lat.toFixed(7)},${p.lon.toFixed(7)};u=${Math.max(0, Math.round(p.accuracy * 10) / 10)}`;
+    const m = await call("send_text", { conversation, text });
+    if (same(conversation, state.current)) appendMessage(m);
+    refreshSidebar();
+  } catch (_) {
+    // call() already showed the error.
+  } finally {
+    btn.disabled = false;
+  }
 });
 $("timer-select").addEventListener("change", async (ev) => {
   const secs = Number(ev.target.value);
@@ -936,9 +991,16 @@ async function saveSecurity(patch) {
 }
 
 const PANES = {
-  privacy: ({ receipts }) => [
+  privacy: ({ st, receipts }) => [
     ...head(L("Gizlilik"), L("Kişilerinin senin hakkında ne gördüğü.")),
     group(
+      row(L("Bildirimler"), L("Mesajın kendisi hiçbir zaman gösterilmez; bildirim kilit ekranında da okunabilir."),
+        choice([["generic", L("Yalnızca \"Yeni mesaj\"")], ["sender", L("Gönderenin adıyla")], ["off", L("Kapalı")]],
+          st.config.notify || "generic", async (v) => {
+            const allowed = await call("set_notify", { mode: v });
+            st.config.notify = v;
+            if (!allowed) toast(L("Bildirim izni yok. Sistem ayarlarından PipPop'a bildirim izni ver."));
+          })),
       row(L("Okundu / iletildi bilgisi"), L("Mesaj sana ulaşınca göndericiye ✓✓ gider."),
         toggle(receipts, async (on) => {
           await call("set_receipts", { on });
@@ -1292,6 +1354,7 @@ $("chat-back").addEventListener("click", () => {
   renderConversations();
 });
 $("attach-btn").append(icon("paperclip", 18));
+$("loc-btn").append(icon("map-pin", 18));
 $("send-btn").prepend(icon("send", 15));
 $("timer-ic").replaceWith(icon("timer", 14));
 $("modal-close").append(icon("x", 18));

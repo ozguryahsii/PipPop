@@ -73,7 +73,9 @@ iPhone'da bilmen gerekenler:
 
 - **Uygulama açıkken çalışır.** iOS, arka plandaki uygulamaların ağ
   bağlantısını birkaç saniye içinde durdurur; PipPop'a dönünce yeniden
-  bağlanır ve bekleyen mesajlar gelir. Sunucu olmadığı için bildirim yok.
+  bağlanır ve bekleyen mesajlar gelir. Bildirimler uygulama açıkken ya da
+  yeni arka plana alınmışken gelir; sunucu olmadığı için uygulama
+  kapalıyken bildirim gelemez.
 - **Tor köprüleri yok:** iOS, köprü yardımcı programının çalışmasına izin
   vermez. Tor engelli ağlarda iPhone'dan bağlanılamayabilir.
 - **Yerel ağ sınırlı:** iOS, Apple'dan özel izin almamış uygulamaların ağa
@@ -81,7 +83,10 @@ iPhone'da bilmen gerekenler:
   kendiliğinden bulamayabilir; Tor ile konuşma her zaman çalışır.
 - Kaydettiğin dosyalar ve yedekler **Dosyalar → iPhone'umda → PipPop**
   klasörüne gider.
-- Ekran kaydı engeli iPhone'da yok.
+- Ekran görüntüsü engeli: Ayarlar → Kilit → *Ekran görüntüsünü engelle*
+  (varsayılan açık); ekran kaydı ve yansıtma sırasında içerik gizlenir.
+
+**Arkadaşlara dağıtmak (TestFlight):** [docs/TESTFLIGHT.md](docs/TESTFLIGHT.md).
 
 **Mac'in varsa (önerilen):** Xcode ile doğrudan kendi iPhone'una kur, tek
 komutla: [docs/IPHONE-XCODE.md](docs/IPHONE-XCODE.md).
@@ -192,6 +197,24 @@ kurtarma kelimelerin varsa geri dönebilirsin.
 - **Arka planda gizle** (isteğe bağlı): Başka pencereye geçince içerik
   bulanıklaşır. iPhone'da her zaman açıktır: uygulama değiştiricideki
   önizlemede içerik okunmaz.
+
+### Bildirimler
+
+Ayarlar → Gizlilik → **Bildirimler**: *Yalnızca "Yeni mesaj"* (varsayılan),
+*Gönderenin adıyla* ya da *Kapalı*. Mesajın kendisi bildirimde hiçbir zaman
+görünmez; bildirimler kilit ekranında da okunabilir. Pencere öndeyken
+bildirim gösterilmez.
+
+### Konum gönderme
+
+Sohbette 📍 düğmesi: o anki konumun cihazın konum servisinden **bir kez**
+okunur ve en hassas haliyle (7 ondalık basamak, yaklaşık 1 cm çözünürlük;
+gerçek doğruluk cihaza bağlıdır ve kartta ±metre olarak yazar) yalnızca o
+sohbete şifreli gönderilir. Takip yok, arka planda okuma yok. Konum, bir
+metin mesajı olarak `geo:enlem,boylam;u=doğruluk` biçiminde gider
+(RFC 5870); eski PipPop sürümleri bunu düz metin olarak gösterir.
+*Haritada aç* koordinatları harita sitesine (Apple Haritalar ya da
+OpenStreetMap) gönderir. Linux'ta GeoClue konum servisi gerekir.
 
 ### Kişi doğrulama
 
@@ -335,7 +358,7 @@ Ayrıntılı tehdit modeli: [SECURITY.md](SECURITY.md).
 - Kurulum dosyaları kod-imzalı değil (yukarıdaki uyarılar).
 - Yerel ağda PipPop çalıştığınız görülebilir (kimliğiniz değil). Güvenmediğiniz
   ağlarda Ayarlar → Ağ → Yerel ağ'ı kapatın.
-- Bluetooth ve mobil uygulamalar henüz yok.
+- Bluetooth ve Android uygulaması henüz yok; iPhone sürümü deneme aşamasında.
 - Aynı hesap aynı anda yalnızca bir cihazda kullanılmalı. Yedeği ikinci
   bir cihaza yükleyip ikisini birden kullanmak mesajların bölünmesine yol
   açar.

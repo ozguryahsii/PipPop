@@ -5,6 +5,7 @@
 #   ./scripts/ios-xcode.sh          # derle ve bağlı iPhone'a kur
 #   ./scripts/ios-xcode.sh open     # Xcode'u aç, oradan ▶ ile kur
 #   ./scripts/ios-xcode.sh debug    # test derlemesi: kayıtlar ve Safari Web Denetçisi
+#   ./scripts/ios-xcode.sh testflight  # TestFlight'a yüklenecek .ipa (docs/TESTFLIGHT.md)
 #
 # Eksik araçları (Rust, Node, XcodeGen) kendisi kurar. Xcode'u ve
 # Homebrew'u kurmaz: onlar için ne yapacağını yazar ve durur.
@@ -105,7 +106,26 @@ echo "Proje: desktop/gen/apple"
 
 say "6/6 Derle ve iPhone'a kur"
 echo "Sürüm: $(git -C "$ROOT" log -1 --format='%h %s')"
-echo "iPhone kabloyla bağlı ve kilidi açık olsun. İlk seferde telefonda 'Bu bilgisayara güven' de."
+[ "${1:-}" = testflight ] || echo "iPhone kabloyla bağlı ve kilidi açık olsun. İlk seferde telefonda 'Bu bilgisayara güven' de."
+if [ "${1:-}" = testflight ]; then
+  # An App Store–signed .ipa for TestFlight. Needs the paid Apple Developer
+  # team (APPLE_DEVELOPMENT_TEAM) and the app created in App Store Connect.
+  # Every upload needs a higher build number: the date and time give one.
+  build=$(date +%y%m%d%H%M)
+  echo "TestFlight paketi, yapı numarası $build"
+  rm -rf gen/apple/build
+  "${TAURI[@]}" ios build --export-method app-store-connect --build-number "$build" ${CONFIG[@]+"${CONFIG[@]}"}
+  ipa=$(find gen/apple/build -name "*.ipa" | head -1)
+  [ -n "$ipa" ] || stop "Paket (.ipa) oluşmadı; yukarıdaki hatayı bana gönder."
+  version=$(node -p "require('./tauri.conf.json').version")
+  out="$HOME/Desktop/PipPop_${version}_${build}_TestFlight.ipa"
+  cp "$ipa" "$out"
+  echo
+  echo "Hazır: $out"
+  echo "Yüklemek için: Transporter uygulamasını aç (Mac App Store'da ücretsiz), Apple ID ile gir,"
+  echo "bu dosyayı pencereye sürükle, 'Teslim Et' (Deliver) de. Ayrıntılar: docs/TESTFLIGHT.md"
+  exit 0
+fi
 if [ "${1:-}" = debug ]; then
   echo "Test derlemesi: uygulamanın kayıtları bu pencerede akar."
   echo "Sayfa hatalarını görmek için: iPhone Ayarlar → Uygulamalar → Safari → İleri Düzey → Web Denetçisi açık;"

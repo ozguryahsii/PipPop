@@ -13,6 +13,9 @@
 	<string>PipPop, aynı Wi-Fi'deki PipPop'larla doğrudan konuşmak için yerel ağı kullanır. / PipPop uses the local network to talk directly to PipPops on the same Wi-Fi.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Seçtiğin fotoğrafı şifreleyip göndermek için. / To encrypt and send the photo you choose.</string>
+	<!-- Asked once, the first time "Send location" is used. -->
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Konumunu yalnızca "Konum gönder"e bastığında, o sohbete göndermek için kullanır. / Used only when you press "Send location", to send it to that chat.</string>
 	<key>UIRequiresFullScreen</key>
 	<true/>
 </dict>

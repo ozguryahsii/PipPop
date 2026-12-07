@@ -147,6 +147,11 @@ li.active .av .dot { border-color: var(--tint); }
 .msg.mine { align-self: flex-end; background: var(--mine); color: var(--mine-text); border-color: transparent; }
 .msg .from { font-size: 12px; font-weight: 600; color: var(--accent); margin-bottom: 2px; }
 .msg .meta { font-size: 11px; opacity: .7; margin-top: 2px; text-align: right; }
+.loc { display: grid; gap: 4px; min-width: 200px; white-space: normal; }
+.loc-head { display: flex; align-items: center; gap: 6px; }
+.loc-coords { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; user-select: text; }
+.loc-actions { display: flex; gap: 6px; margin-top: 4px; }
+.loc-actions button { font-size: 12px; padding: 4px 10px; }
 .msg img.photo { display: block; max-width: 100%; max-height: 360px; border-radius: 4px; cursor: zoom-in; }
 .msg .file { display: flex; gap: 10px; align-items: center; }
 .system { align-self: center; font-size: 12px; color: var(--muted); margin: 8px 0; display: flex; gap: 6px; align-items: center; }

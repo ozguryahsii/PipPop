@@ -103,6 +103,15 @@ pub struct Config {
     /// system language).
     #[serde(default)]
     pub lang: String,
+    /// New-message notifications: "off", "generic" (only "New message",
+    /// the default) or "sender" (who wrote it). The text itself is never
+    /// shown: a notification can be read on a locked screen.
+    #[serde(default = "default_notify")]
+    pub notify: String,
+}
+
+fn default_notify() -> String {
+    "generic".into()
 }
 
 fn default_theme() -> String {
@@ -124,6 +133,7 @@ impl Default for Config {
             blur: false,
             theme: default_theme(),
             lang: String::new(),
+            notify: default_notify(),
         }
     }
 }
@@ -193,6 +203,9 @@ pub struct Shared {
     pub screen_locked: AtomicBool,
     /// Last user activity, for the automatic screen lock.
     pub last_active: AtomicU64,
+    /// The window is in front (desktop: focused; iPhone: on screen).
+    /// Notifications are shown only while it is not.
+    pub in_front: AtomicBool,
 }
 
 /// Result of a password check.
@@ -241,6 +254,7 @@ impl Shared {
             presence_sent: AtomicU64::new(0),
             screen_locked: AtomicBool::new(false),
             last_active: AtomicU64::new(unix_now()),
+            in_front: AtomicBool::new(true),
         });
         if !shared.guard_path().exists() {
             let _ = shared.write_decoy_guard();
@@ -894,6 +908,7 @@ impl Shared {
         let now = unix_now();
         let mut sends = Vec::new();
         let mut events = Vec::new();
+        let notes;
         {
             let mut guard = self.node.lock().await;
             let Some(node) = guard.as_mut() else { return };
@@ -907,9 +922,72 @@ impl Shared {
                     events.extend(self.apply_outcome(node, outcome, &mut sends));
                 }
             }
+            notes = self.notifications(node, &events);
         }
         self.dispatch(sends);
         self.emit_events(&events);
+        self.show_notifications(notes);
+    }
+
+    /// What to tell the user about new events while the window is not in
+    /// front: (title, body) pairs. Never the message text itself.
+    fn notifications(&self, node: &Node, events: &[Event]) -> Vec<(String, String)> {
+        let mode = self.config.lock().unwrap().notify.clone();
+        if mode == "off" || self.in_front.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+        let mut titles: Option<Vec<pippop_core::engine::ConversationSummary>> = None;
+        let mut out = Vec::new();
+        for e in events {
+            match e {
+                Event::Message(m) if m.from.is_some() => {
+                    let title = if mode == "sender" && !self.is_screen_locked() {
+                        let list = titles.get_or_insert_with(|| node.engine.conversations());
+                        list.iter()
+                            .find(|c| c.conversation == m.conversation)
+                            .map(|c| c.title.clone())
+                            .unwrap_or_else(|| "PipPop".into())
+                    } else {
+                        "PipPop".into()
+                    };
+                    out.push((title, t("Yeni mesaj", "New message")));
+                }
+                Event::ContactRequest { .. } => {
+                    out.push((
+                        "PipPop".into(),
+                        t("Yeni bağlantı isteği", "New contact request"),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        // Many messages at once (e.g. after being offline): one notification.
+        if out.len() > 1 {
+            let n = out.len();
+            let title = if out.iter().all(|o| o.0 == out[0].0) {
+                out[0].0.clone()
+            } else {
+                "PipPop".into()
+            };
+            out = vec![(
+                title,
+                t(&format!("{n} yeni mesaj"), &format!("{n} new messages")),
+            )];
+        }
+        out
+    }
+
+    fn show_notifications(&self, notes: Vec<(String, String)>) {
+        use tauri_plugin_notification::NotificationExt;
+        for (title, body) in notes {
+            let _ = self
+                .app
+                .notification()
+                .builder()
+                .title(title)
+                .body(body)
+                .show();
+        }
     }
 
     /// Every couple of seconds: expire messages and packets, save.
