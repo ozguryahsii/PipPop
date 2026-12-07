@@ -122,8 +122,24 @@ if [ "${1:-}" = testflight ]; then
   cp "$ipa" "$out"
   echo
   echo "Hazır: $out"
-  echo "Yüklemek için: Transporter uygulamasını aç (Mac App Store'da ücretsiz), Apple ID ile gir,"
-  echo "bu dosyayı pencereye sürükle, 'Teslim Et' (Deliver) de. Ayrıntılar: docs/TESTFLIGHT.md"
+  # Optional, fully automatic upload with an App Store Connect API key
+  # (docs/TESTFLIGHT.md → "Otomatik yükleme"); the key file stays on this Mac.
+  if [ -n "${ASC_KEY_ID:-}" ] && [ -n "${ASC_ISSUER_ID:-}" ]; then
+    say "App Store Connect'e yükleniyor"
+    xcrun altool --upload-app -f "$out" -t ios --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" ||
+      stop "Yükleme olmadı. Dosyayı Transporter ile yükleyebilirsin: $out"
+    echo "Yüklendi. 10-30 dakika içinde App Store Connect → PipPop → TestFlight'ta görünür."
+    exit 0
+  fi
+  # Otherwise hand the file to Transporter: only "Deliver" is left to press.
+  if [ -d /Applications/Transporter.app ]; then
+    open -a Transporter "$out"
+    echo "Transporter açıldı. Apple ID ile giriş yap (ilk seferde), dosyanın yanındaki 'Teslim Et' (Deliver) düğmesine bas."
+  else
+    echo "Transporter kurulu değil: App Store açılıyor, 'Al' de, sonra bu komutu tekrar çalıştır"
+    echo "ya da Transporter'ı açıp bu dosyayı pencereye sürükle."
+    open "macappstore://apps.apple.com/app/transporter/id1450874784" || true
+  fi
   exit 0
 fi
 if [ "${1:-}" = debug ]; then

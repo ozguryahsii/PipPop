@@ -8,27 +8,11 @@ Bunun için **ücretli Apple Developer üyeliği** gerekir (ücretsiz Apple ID i
 olmaz). Aşağıdaki adımlar Mac'te yapılır; bilgilerini kimseyle paylaşman
 gerekmez.
 
-## 1. Bir kerelik hazırlık
+## 1. Paketi oluştur (betik yapar)
 
-1. **Ekip:** Xcode → Settings (⌘,) → Accounts → Apple ID'ni seç. Sağda
-   ücretli ekibin görünmeli ("(Personal Team)" *olmayan* satır). O satırın
-   10 karakterlik ekip kodunu (Team ID) not et. developer.apple.com →
-   Account → Membership details'ta da yazar.
-2. **Uygulama kaydı:** [App Store Connect](https://appstoreconnect.apple.com)
-   → Apps → **+** → New App:
-   - Platform: iOS, Name: **PipPop** (alınmışsa "PipPop Messenger" gibi bir ad),
-   - Primary language: Turkish,
-   - Bundle ID: listede **app.pippop.messenger** yoksa önce
-     developer.apple.com → Certificates, IDs & Profiles → Identifiers → **+**
-     → App IDs → App → Explicit: `app.pippop.messenger` ile oluştur.
-     Başka bir hesapta kayıtlıysa (örn. ücretsiz "Personal Team"
-     denemelerinde) kendine ait bir kimlik seç, örn. `com.adin.pippop`, ve
-     aşağıdaki komutlarda `PIPPOP_BUNDLE_ID=com.adin.pippop` ekle.
-   - SKU: `pippop` (sadece sana görünür).
-3. **Transporter:** Mac App Store'dan ücretsiz **Transporter** uygulamasını
-   kur ve Apple ID'nle giriş yap.
-
-## 2. Her yeni sürümde
+Önce ücretli ekibinin kodunu (Team ID) bul: Xcode → Settings (⌘,) →
+Accounts → Apple ID'ni seç → sağda **"(Personal Team)" olmayan** satır. Kod
+developer.apple.com → Account → Membership details'ta da yazar.
 
 ```
 cd ~/PipPop
@@ -36,16 +20,47 @@ git pull
 APPLE_DEVELOPMENT_TEAM=<ücretli ekibin kodu> ./scripts/ios-xcode.sh testflight
 ```
 
-Betik App Store için imzalı paketi oluşturur (imza sertifikasını Xcode
-kendisi alır) ve Masaüstü'ne `PipPop_<sürüm>_<yapı>_TestFlight.ipa` olarak
-koyar. Her pakete tarih-saatten yeni bir yapı numarası verilir; Apple aynı
-numarayı ikinci kez kabul etmez.
+Betik:
+- App Store için imzalı paketi oluşturur; dağıtım sertifikasını ve
+  `app.pippop.messenger` kimliğini Xcode senin hesabında kendisi oluşturur,
+- her pakete tarih-saatten yeni bir yapı numarası verir (Apple aynı
+  numarayı ikinci kez kabul etmez),
+- paketi Masaüstü'ne `PipPop_<sürüm>_<yapı>_TestFlight.ipa` olarak koyar
+  ve **Transporter**'ı açar (kurulu değilse App Store sayfasını açar).
 
-Sonra **Transporter**'ı aç, dosyayı pencereye sürükle, **Teslim Et**
-(Deliver) de. 10-30 dakika içinde App Store Connect → PipPop → TestFlight'ta
-görünür.
+"app.pippop.messenger is not available" gibi bir hata çıkarsa bu kimlik
+başka bir ekipte (örn. ücretsiz "Personal Team" denemelerinde) kayıtlıdır:
+komutun başına kendine ait bir kimlik ekle, örn.
+`PIPPOP_BUNDLE_ID=com.adin.pippop`.
 
-## 3. İlk yüklemede sorulanlar
+## 2. Bir kerelik: App Store Connect'te uygulama kaydı
+
+[App Store Connect](https://appstoreconnect.apple.com) → Apps → **+** →
+New App:
+- Platform: **iOS**, Name: **PipPop** (alınmışsa "PipPop Messenger" gibi),
+- Primary language: **Turkish**,
+- Bundle ID: listeden **app.pippop.messenger** (1. adımdan sonra listede çıkar),
+- SKU: `pippop` (yalnızca sana görünür), User Access: Full Access.
+
+## 3. Yükle
+
+Transporter'da (ilk seferde Apple ID ile giriş yap) dosyanın yanındaki
+**Teslim Et** (Deliver) düğmesine bas. 10-30 dakika içinde App Store Connect
+→ PipPop → TestFlight'ta görünür.
+
+**Otomatik yükleme (isteğe bağlı):** App Store Connect → Users and Access →
+Integrations → App Store Connect API → **+** (Access: Developer) ile bir
+anahtar oluştur, `.p8` dosyasını indir ve
+`~/.appstoreconnect/private_keys/` klasörüne koy (dosya Mac'inde kalır,
+kimseyle paylaşma). Sonra:
+
+```
+ASC_KEY_ID=<Key ID> ASC_ISSUER_ID=<Issuer ID> APPLE_DEVELOPMENT_TEAM=<kod> ./scripts/ios-xcode.sh testflight
+```
+
+betik paketi kendisi yükler.
+
+## 4. İlk yüklemede sorulanlar
 
 - **Şifreleme (Export Compliance):** PipPop uçtan uca şifreleme kullanır
   ve bunu Apple'ın hazır şifrelemesi yerine kendi içinde, standart
@@ -57,16 +72,19 @@ görünür.
   danışmana sor. Doğru yanıtlanmadan test kullanıcıları kurulum yapamaz.
 - **Test bilgileri:** TestFlight → Test Information: kısa açıklama, geri
   bildirim e-postası. Gizlilik politikası adresi olarak
-  `https://github.com/ozguryahsii/pippop/blob/main/PRIVACY.md` kullanılabilir
-  (dosya ana dala geldiğinde).
+  `https://github.com/ozguryahsii/pippop/blob/claude/epic-gates-oywy2s/PRIVACY.md`
+  kullanılabilir (depo herkese açık).
 
-## 4. Arkadaşları eklemek
+## 5. Arkadaşları eklemek
 
-- **İç test (Internal):** App Store Connect'te ekibine eklediğin kişiler
-  (en çok 100). Apple incelemesi beklemeden hemen kurabilirler.
-- **Dış test (External):** E-posta ile ya da **herkese açık bağlantı**
-  (Public Link) ile en çok 10.000 kişi. İlk sürüm kısa bir Apple incelemesinden
-  (Beta App Review, genelde 1 gün) geçer.
+- **Arkadaşlar için: Dış test (External).** TestFlight → External Testing →
+  **+** ile bir grup aç ("Arkadaşlar"), yapıyı (build) gruba ekle, sonra
+  **Public Link**'i aç ve bağlantıyı arkadaşlarına gönder (en çok 10.000
+  kişi). İlk sürüm kısa bir Apple incelemesinden (Beta App Review, genelde
+  1 gün) geçer; sonraki sürümler çoğunlukla hemen yayınlanır.
+- **İç test (Internal):** Yalnızca App Store Connect'te ekibine kullanıcı
+  olarak eklediğin kişiler (en çok 100); inceleme beklemez. Kendin denemek
+  için en hızlı yol.
 
 Arkadaşın: App Store'dan **TestFlight**'ı kurar, davet e-postasındaki ya da
 bağlantıdaki "Kabul et / Kur"a basar.
