@@ -57,6 +57,7 @@ Xcode imza hatası verirse: soldan projeyi seç → *Signing & Capabilities* →
 | Hata | Çözüm |
 |---|---|
 | "Bu Mac'te imza sertifikası yok" | Yukarıdaki 3. adımı yap. |
+| `Signing … requires a development team` | Betik ekip numarasını sertifikadan kendisi bulur. Bulamazsa: Xcode → Settings → Accounts → Apple ID → *(Personal Team)* yanındaki 10 karakterlik kodla çalıştır: `APPLE_DEVELOPMENT_TEAM=XXXXXXXXXX ./scripts/ios-xcode.sh` |
 | `Failed to register bundle identifier` / "kimlik kullanılamıyor" | Bu uygulama kimliğini başka bir hesap almış. Kendine ait bir kimlikle kur: `PIPPOP_BUNDLE_ID=com.seninadin.pippop ./scripts/ios-xcode.sh` |
 | "Developer Mode disabled" | Yukarıdaki 4. adımı yap. |
 | "Could not launch… Untrusted Developer" | *Ayarlar → Genel → VPN ve Cihaz Yönetimi* → **Güven**. |

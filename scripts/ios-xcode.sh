@@ -59,24 +59,39 @@ if [ -n "${PIPPOP_BUNDLE_ID:-}" ]; then
   CONFIG=(--config "{\"identifier\":\"$PIPPOP_BUNDLE_ID\"}")
 fi
 
-say "4/6 Xcode projesi"
+say "4/6 İmza (ücretsiz Apple ID)"
+if [ -z "${APPLE_DEVELOPMENT_TEAM:-}" ]; then
+  if ! security find-identity -v -p codesigning 2>/dev/null | grep -q "Apple Development"; then
+    stop "Bu Mac'te imza sertifikası yok. Bir kez şunu yap:
+  1) Xcode → Settings (⌘,) → Accounts → + → Apple ID ile giriş yap.
+  2) Listeden '(Personal Team)' satırını seç → Manage Certificates… → + → Apple Development.
+  Sonra bu betiği tekrar çalıştır."
+  fi
+  # The team id is the certificate's OU field (10 letters/digits).
+  APPLE_DEVELOPMENT_TEAM=$(security find-certificate -c "Apple Development" -p 2>/dev/null |
+    openssl x509 -noout -subject 2>/dev/null |
+    sed -n 's/.*OU *= *\([A-Z0-9]\{10\}\).*/\1/p' | head -1)
+fi
+if [ -z "$APPLE_DEVELOPMENT_TEAM" ]; then
+  stop "Ekip numarası (Team ID) bulunamadı. Xcode → Settings → Accounts → Apple ID'ni seç;
+  '(Personal Team)' yanındaki 10 karakterlik kodu kullanarak tekrar çalıştır:
+  APPLE_DEVELOPMENT_TEAM=XXXXXXXXXX ./scripts/ios-xcode.sh"
+fi
+export APPLE_DEVELOPMENT_TEAM
+echo "Ekip (Team ID): $APPLE_DEVELOPMENT_TEAM"
+
+say "5/6 Xcode projesi"
 cd "$ROOT/desktop"
+# A project generated without (or with another) team cannot sign: make it again.
+if [ -d gen/apple ] && ! grep -rqs "DEVELOPMENT_TEAM = $APPLE_DEVELOPMENT_TEAM" gen/apple/*.xcodeproj/project.pbxproj; then
+  rm -rf gen/apple
+fi
 if [ ! -d gen/apple ]; then
   "${TAURI[@]}" ios init ${CONFIG[@]+"${CONFIG[@]}"}
 fi
 icons=$(find gen/apple -type d -name AppIcon.appiconset | head -1)
 [ -n "$icons" ] && cp icons/ios/*.png "$icons/"
 echo "Proje: desktop/gen/apple"
-
-say "5/6 İmza (ücretsiz Apple ID)"
-if [ -z "${APPLE_DEVELOPMENT_TEAM:-}" ] &&
-   ! security find-identity -v -p codesigning 2>/dev/null | grep -q "Apple Development"; then
-  stop "Bu Mac'te imza sertifikası yok. Bir kez şunu yap:
-  1) Xcode → Settings (⌘,) → Accounts → + → Apple ID ile giriş yap.
-  2) Listeden '(Personal Team)' satırını seç → Manage Certificates… → + → Apple Development.
-  Sonra bu betiği tekrar çalıştır."
-fi
-security find-identity -v -p codesigning | grep "Apple Development" | head -3 || true
 
 say "6/6 Derle ve iPhone'a kur"
 echo "iPhone kabloyla bağlı ve kilidi açık olsun. İlk seferde telefonda 'Bu bilgisayara güven' de."
