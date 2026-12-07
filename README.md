@@ -52,6 +52,37 @@ Get-FileHash .\PipPop_0.5.0_x64_en-US.msi -Algorithm SHA256
 # ya da Komut İstemi: certutil -hashfile PipPop_0.5.0_x64_en-US.msi SHA256
 ```
 
+### iPhone (.ipa, deneme)
+
+iPhone sürümü GitHub Actions'ta `ios` iş akışında üretilir
+(`PipPop-<sürüm>-ios-ipa`). Dosya **imzasızdır**: Apple, App Store dışından
+gelen uygulamayı ancak bir Apple kimliğiyle imzalanınca kurar. Ücretsiz yol:
+
+1. Bilgisayara (Windows veya Mac) **Sideloadly**'yi kur (sideloadly.io).
+   iPhone'u kabloyla bağla.
+2. `.ipa` dosyasını Sideloadly'ye sürükle, **Apple ID**'ni yaz, *Start*.
+   Normal (ücretsiz) bir Apple ID yeter; mümkünse sadece bunun için yeni
+   bir Apple ID aç.
+3. iPhone'da: **Ayarlar → Genel → VPN ve Cihaz Yönetimi** → kendi Apple
+   ID'ne *Güven*. iOS 16 ve sonrası: **Ayarlar → Gizlilik ve Güvenlik →
+   Geliştirici Modu**'nu aç (telefon yeniden başlar).
+4. Ücretsiz Apple ID ile imza **7 gün** geçerli; sonra Sideloadly ile
+   tekrar yükle (veriler kalır).
+
+iPhone'da bilmen gerekenler:
+
+- **Uygulama açıkken çalışır.** iOS, arka plandaki uygulamaların ağ
+  bağlantısını birkaç saniye içinde durdurur; PipPop'a dönünce yeniden
+  bağlanır ve bekleyen mesajlar gelir. Sunucu olmadığı için bildirim yok.
+- **Tor köprüleri yok:** iOS, köprü yardımcı programının çalışmasına izin
+  vermez. Tor engelli ağlarda iPhone'dan bağlanılamayabilir.
+- **Yerel ağ sınırlı:** iOS, Apple'dan özel izin almamış uygulamaların ağa
+  yayın (beacon) göndermesini engeller. Aynı Wi-Fi'deki PipPop'lar iPhone'u
+  kendiliğinden bulamayabilir; Tor ile konuşma her zaman çalışır.
+- Kaydettiğin dosyalar ve yedekler **Dosyalar → iPhone'umda → PipPop**
+  klasörüne gider.
+- Ekran kaydı engeli iPhone'da yok.
+
 ### İki kişiyle deneme
 
 1. İki bilgisayara kurun, ikisinde de parola belirleyip hesap açın.
@@ -184,7 +215,8 @@ Tek bilgisayarda iki profil denemek için (geliştiriciler):
 | Türkçe / İngilizce arayüz (Ayarlar → Görünüm; ilk açılışta bilgisayarın dili) | ✅ |
 | Birden fazla cihaz (aynı hesap) | ⏳ ileride |
 | Bluetooth LE mesh | ⏳ (mobil ile birlikte) |
-| Android, ardından iOS | ⏳ |
+| iOS (iPhone; deneme, imzasız .ipa) | 🧪 `claude/ios-app` dalında |
+| Android | ⏳ |
 | Bağımsız güvenlik denetimi | ⏳ bkz. [SECURITY.md](SECURITY.md) |
 
 ## Mimari
