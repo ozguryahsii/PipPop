@@ -43,13 +43,13 @@ Kendi hesapladığın değer bununla birebir aynı olmalı, değilse kurma.
 
 ```bash
 # macOS (Terminal)
-shasum -a 256 PipPop_0.5.1_universal.dmg
+shasum -a 256 PipPop_0.6.0_universal.dmg
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash .\PipPop_0.5.1_x64_en-US.msi -Algorithm SHA256
-# ya da Komut İstemi: certutil -hashfile PipPop_0.5.1_x64_en-US.msi SHA256
+Get-FileHash .\PipPop_0.6.0_x64_en-US.msi -Algorithm SHA256
+# ya da Komut İstemi: certutil -hashfile PipPop_0.6.0_x64_en-US.msi SHA256
 ```
 
 ### iPhone (.ipa, deneme)
@@ -371,11 +371,12 @@ Ayrıntılı tehdit modeli: [SECURITY.md](SECURITY.md).
 
 Her sürüm git'te `vX.Y.Z` etiketiyle işaretlenir (`git tag`). Kurulum
 dosyalarının ve indirilen paketlerin adında sürüm yazar
-(ör. `PipPop-0.5.1-windows-msi` → `PipPop_0.5.1_x64_en-US.msi`). Uygulama
+(ör. `PipPop-0.6.0-windows-msi` → `PipPop_0.6.0_x64_en-US.msi`). Uygulama
 içinde sürüm, kilit ekranının altında ve Ayarlar → Hakkında'da görünür.
 
 | Sürüm | Öne çıkanlar |
 |---|---|
+| 0.6.0 | Bildirimler (mesaj içeriği gösterilmez), konum gönderme, iPhone sürümü (deneme; ekran görüntüsü engeli, TestFlight) |
 | 0.5.1 | Güvenlik güncellemesi: serde_json 1.0.157 (RUSTSEC-2026-0649, -0650); bilinen açık varsa kurulum dosyası üretilmez |
 | 0.5.0 | Güvenlik düzeltmeleri: silinen mesaj geri gelmez, yabancı istek/mesaj sınırları, ağ saldırılarına dayanıklılık, köprüler şifreli, kurulum dosyası parmak izleri ([SECURITY.md](SECURITY.md) #16–27) |
 | 0.4.0 | Türkçe / İngilizce dil seçeneği; durum (renkli nokta), yerel ağ ve Tor ana ekranda aramanın üstünde |
