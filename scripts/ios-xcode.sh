@@ -12,7 +12,6 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 ROOT=$PWD
-TAURI_VERSION=2.13.0
 
 say()  { printf '\n\033[1m==> %s\033[0m\n' "$1"; }
 stop() { printf '\n\033[31m%s\033[0m\n' "$1" >&2; exit 1; }
@@ -51,7 +50,11 @@ rustup update stable --no-self-update > /dev/null
 rustup target add aarch64-apple-ios > /dev/null
 echo "$(rustc --version), iPhone hedefi kurulu"
 
-TAURI=(npx --yes "@tauri-apps/cli@$TAURI_VERSION")
+# The Tauri CLI comes from desktop/package.json (pinned in its lockfile).
+# Xcode's "Build Rust Code" step calls it back as `npm run -- tauri ...`,
+# so it must be installed there, not run through a one-off npx.
+(cd "$ROOT/desktop" && npm ci --no-audit --no-fund --loglevel=error)
+TAURI=(npx --no-install tauri)
 CONFIG=()
 if [ -n "${PIPPOP_BUNDLE_ID:-}" ]; then
   # Apple bu kimliği başka bir hesaba verdiyse kendine ait bir tane seç,
@@ -59,7 +62,7 @@ if [ -n "${PIPPOP_BUNDLE_ID:-}" ]; then
   CONFIG=(--config "{\"identifier\":\"$PIPPOP_BUNDLE_ID\"}")
 fi
 
-say "4/6 İmza (ücretsiz Apple ID)"
+say "4/6 İmza (Apple ID / geliştirici üyeliği)"
 if [ -z "${APPLE_DEVELOPMENT_TEAM:-}" ]; then
   if ! security find-identity -v -p codesigning 2>/dev/null | grep -q "Apple Development"; then
     stop "Bu Mac'te imza sertifikası yok. Bir kez şunu yap:
@@ -67,10 +70,16 @@ if [ -z "${APPLE_DEVELOPMENT_TEAM:-}" ]; then
   2) Listeden '(Personal Team)' satırını seç → Manage Certificates… → + → Apple Development.
   Sonra bu betiği tekrar çalıştır."
   fi
-  # The team id is the certificate's OU field (10 letters/digits).
-  APPLE_DEVELOPMENT_TEAM=$(security find-certificate -c "Apple Development" -p 2>/dev/null |
-    openssl x509 -noout -subject 2>/dev/null |
-    sed -n 's/.*OU *= *\([A-Z0-9]\{10\}\).*/\1/p' | head -1)
+  # The team id is the certificate's OU field (10 letters/digits). A Mac
+  # can hold several (personal team + paid membership): list them all.
+  TEAMS=$(security find-certificate -a -c "Apple Development" -p 2>/dev/null |
+    awk '/BEGIN CERT/{c=""} {c=c $0 "\n"} /END CERT/{printf "%s", c | "openssl x509 -noout -subject"; close("openssl x509 -noout -subject")}' 2>/dev/null |
+    sed -n 's/.*OU *= *\([A-Z0-9]\{10\}\).*/\1/p' | sort -u)
+  APPLE_DEVELOPMENT_TEAM=$(echo "$TEAMS" | head -1)
+  if [ "$(echo "$TEAMS" | grep -c .)" -gt 1 ]; then
+    echo "Bu Mac'te birden çok ekip var: $(echo "$TEAMS" | tr '\n' ' ')"
+    echo "İlki kullanılıyor. Başkasını seçmek için: APPLE_DEVELOPMENT_TEAM=XXXXXXXXXX ./scripts/ios-xcode.sh"
+  fi
 fi
 if [ -z "$APPLE_DEVELOPMENT_TEAM" ]; then
   stop "Ekip numarası (Team ID) bulunamadı. Xcode → Settings → Accounts → Apple ID'ni seç;

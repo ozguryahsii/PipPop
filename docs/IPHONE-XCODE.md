@@ -3,6 +3,9 @@
 Bunun için bir **Mac**, **Xcode** ve ücretsiz bir **Apple ID** yeter. Ücretli
 geliştirici hesabı gerekmez. Ücretsiz hesapla kurulan uygulama **7 gün**
 çalışır; sonra aynı komutla yeniden kurarsın, veriler silinmez.
+**Ücretli Apple Developer üyeliğin varsa** aynı adımlar geçerli; Xcode'da o
+hesapla giriş yaptığında uygulama 1 yıl çalışır. Mac'te birden çok ekip
+varsa betik hepsini listeler, istediğini `APPLE_DEVELOPMENT_TEAM=...` ile seçersin.
 
 ## Bir kerelik hazırlık
 
@@ -58,10 +61,11 @@ Xcode imza hatası verirse: soldan projeyi seç → *Signing & Capabilities* →
 |---|---|
 | "Bu Mac'te imza sertifikası yok" | Yukarıdaki 3. adımı yap. |
 | `Signing … requires a development team` | Betik ekip numarasını sertifikadan kendisi bulur. Bulamazsa: Xcode → Settings → Accounts → Apple ID → *(Personal Team)* yanındaki 10 karakterlik kodla çalıştır: `APPLE_DEVELOPMENT_TEAM=XXXXXXXXXX ./scripts/ios-xcode.sh` |
+| `npm error enoent Could not read package.json` (Build Rust Code) | Eski betik sürümü. `git pull` yap ve betiği tekrar çalıştır; Tauri aracı artık `desktop/package.json` ile kuruluyor. |
 | `Failed to register bundle identifier` / "kimlik kullanılamıyor" | Bu uygulama kimliğini başka bir hesap almış. Kendine ait bir kimlikle kur: `PIPPOP_BUNDLE_ID=com.seninadin.pippop ./scripts/ios-xcode.sh` |
 | "Developer Mode disabled" | Yukarıdaki 4. adımı yap. |
 | "Could not launch… Untrusted Developer" | *Ayarlar → Genel → VPN ve Cihaz Yönetimi* → **Güven**. |
-| 7 gün sonra uygulama açılmıyor | Ücretsiz Apple ID'nin süresi doldu. `./scripts/ios-xcode.sh` ile yeniden kur; veriler kalır. |
+| 7 gün sonra uygulama açılmıyor | Ücretsiz Apple ID'nin süresi doldu (ücretli geliştirici üyeliğinde süre 1 yıldır). `./scripts/ios-xcode.sh` ile yeniden kur; veriler kalır. |
 | "xcodebuild -runFirstLaunch" uyarısı | Betiğin yazdığı `sudo …` komutunu çalıştır, sonra tekrar dene. |
 
 ## iPhone'da bilmen gerekenler
