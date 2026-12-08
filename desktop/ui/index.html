@@ -105,7 +105,14 @@
           <button type="button" id="attach-btn" class="icon" title="Fotoğraf veya dosya gönder" data-t-title="Fotoğraf veya dosya gönder"></button>
           <button type="button" id="loc-btn" class="icon" title="Konum gönder" data-t-title="Konum gönder"></button>
           <textarea id="text" rows="1" placeholder="Mesaj yaz" data-t-ph="Mesaj yaz"></textarea>
+          <button type="button" id="mic-btn" class="icon" title="Sesli mesaj kaydet" data-t-title="Sesli mesaj kaydet"></button>
           <button type="submit" id="send-btn" class="primary"><span data-t="Gönder">Gönder</span></button>
+          <div id="rec-bar" class="rec-bar">
+            <i class="rec-dot"></i><span id="rec-time">0:00</span>
+            <span class="rec-note" data-t="Kaydediliyor">Kaydediliyor</span>
+            <button type="button" id="rec-cancel" data-t="İptal">İptal</button>
+            <button type="button" id="rec-send" class="primary"><span data-t="Gönder">Gönder</span></button>
+          </div>
         </form>
       </div>
     </main>

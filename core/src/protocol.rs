@@ -108,6 +108,18 @@ pub enum DirectBody {
     /// Online status shown to contacts (sent only to accepted contacts, with a
     /// short lifetime).
     Presence(Presence),
+    /// A photo that may be looked at once (no caption, no preview). Added in
+    /// 0.7.0; new variants go at the end so older ones keep their numbers.
+    AttachmentOnce {
+        id: MessageId,
+        sent_at: u64,
+        manifest: AttachmentManifest,
+        timer: u32,
+    },
+    /// "I opened these view-once photos": the sender marks them as opened.
+    Viewed {
+        ids: Vec<MessageId>,
+    },
 }
 
 /// What a contact's status dot shows.
@@ -146,6 +158,13 @@ pub enum GroupBody {
     SetTimer {
         id: MessageId,
         secs: u32,
+    },
+    /// See [`DirectBody::AttachmentOnce`].
+    AttachmentOnce {
+        id: MessageId,
+        sent_at: u64,
+        manifest: AttachmentManifest,
+        timer: u32,
     },
 }
 

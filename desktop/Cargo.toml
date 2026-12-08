@@ -1,6 +1,6 @@
 [package]
 name = "pippop-desktop"
-version = "0.6.0"
+version = "0.7.0"
 description = "PipPop – Secure Messenger (desktop)"
 edition.workspace = true
 license.workspace = true
@@ -62,6 +62,9 @@ objc2 = "0.6"
 # "Send location" (src/location.rs): each system's own location service.
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 tauri-plugin-geolocation = "2"
+# "Add contact → Scan QR code", and pippop:// links from the camera app.
+tauri-plugin-barcode-scanner = "2"
+tauri-plugin-deep-link = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

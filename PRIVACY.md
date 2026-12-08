@@ -1,6 +1,6 @@
 # PipPop Gizlilik Politikası / Privacy Policy
 
-*Son güncelleme / Last updated: 2026-12-07*
+*Son güncelleme / Last updated: 2026-12-08*
 
 ## Türkçe
 
@@ -21,6 +21,11 @@ görmez**. PipPop'un sunucusu yoktur.
 - **Haritada aç:** Bir konumu haritada açarsan koordinatlar harita
   sitesine (Apple Haritalar ya da OpenStreetMap) gider; bu senin seçimindir.
 - **Bildirimler:** Bildirimlerde mesajın içeriği hiçbir zaman gösterilmez.
+- **Kamera ve mikrofon:** Kamera yalnızca fotoğraf çekerken ya da QR kodu
+  okuturken, mikrofon yalnızca sesli mesaj kaydederken açılır. Fotoğraf ve
+  sesli mesaj yalnızca seçtiğin sohbete şifreli gider. "Sesimi gizle" açıkken
+  (varsayılan) ses, cihazından çıkmadan robot sesine çevrilir; orijinal kayıt
+  saklanmaz.
 - **Analiz, reklam, takip:** Yok.
 - **Silme:** Uygulamayı silmek, cihazdaki tüm PipPop verilerini siler.
 
@@ -45,6 +50,11 @@ has no servers.
 - **Open in Maps:** Opening a location in a map sends its coordinates to the
   map site (Apple Maps or OpenStreetMap); that is your choice.
 - **Notifications:** never show the message text.
+- **Camera and microphone:** The camera is used only while you take a photo
+  or scan a QR code, the microphone only while you record a voice message.
+  Photos and voice messages go, encrypted, only to the chat you chose. With
+  "Hide my voice" on (the default) the voice is turned into a robot voice on
+  your device; the original recording is not kept.
 - **Analytics, ads, tracking:** none.
 - **Deletion:** Deleting the app deletes all PipPop data on the device.
 

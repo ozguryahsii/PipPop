@@ -43,13 +43,13 @@ Kendi hesapladığın değer bununla birebir aynı olmalı, değilse kurma.
 
 ```bash
 # macOS (Terminal)
-shasum -a 256 PipPop_0.6.0_universal.dmg
+shasum -a 256 PipPop_0.7.0_universal.dmg
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash .\PipPop_0.6.0_x64_en-US.msi -Algorithm SHA256
-# ya da Komut İstemi: certutil -hashfile PipPop_0.6.0_x64_en-US.msi SHA256
+Get-FileHash .\PipPop_0.7.0_x64_en-US.msi -Algorithm SHA256
+# ya da Komut İstemi: certutil -hashfile PipPop_0.7.0_x64_en-US.msi SHA256
 ```
 
 ### iPhone (.ipa, deneme)
@@ -191,12 +191,15 @@ kurtarma kelimelerin varsa geri dönebilirsin.
   iPhone'da bunun için resmî bir ayar yok; PipPop, WhatsApp ve Instagram'ın
   tek gösterimlik medyada kullandığı yolu kullanır (iOS'un ekran görüntüsünde
   boş bıraktığı parola alanı katmanı). Apple bunu belgelemediği için uygulama
-  dokunmaların hâlâ çalıştığını denetler; çalışmazsa engeli kendisi kapatır
-  (Ayarlar → Kilit → Ekran görüntüsünü engelle). Ekran kaydı, AirPlay ya da
-  yansıtma sırasında içerik ayrıca gizlenir.
-- **Arka planda gizle** (isteğe bağlı): Başka pencereye geçince içerik
-  bulanıklaşır. iPhone'da her zaman açıktır: uygulama değiştiricideki
-  önizlemede içerik okunmaz.
+  dokunmaların hâlâ çalıştığını denetler; çalışmazsa o iPhone'da engeli
+  sessizce kapatır (yoksa uygulama kullanılamaz olurdu). Ekran kaydı, AirPlay
+  ya da yansıtma sırasında içerik ayrıca gizlenir. 0.7.0'dan beri bu engelin
+  **kapatma düğmesi yoktur**. Tek istisna: hesap açılınca kurtarma
+  kelimelerinin ilk gösterildiği ekranda ekran görüntüsü alınabilir (ekranda
+  uyarı var; fotoğraflar buluta yedekleniyorsa ekran görüntüsü de gider).
+- **Arka planda gizle:** Başka pencereye geçince ya da uygulamadan çıkınca
+  içerik bulanıklaşır; uygulama değiştiricideki önizlemede de okunmaz. Her
+  zaman açıktır, düğmesi yoktur.
 
 ### Bildirimler
 
@@ -204,6 +207,49 @@ Ayarlar → Gizlilik → **Bildirimler**: *Yalnızca "Yeni mesaj"* (varsayılan)
 *Gönderenin adıyla* ya da *Kapalı*. Mesajın kendisi bildirimde hiçbir zaman
 görünmez; bildirimler kilit ekranında da okunabilir. Pencere öndeyken
 bildirim gösterilmez.
+
+### Sohbet menüsü ve arşiv
+
+Listede bir sohbete **basılı tut** (bilgisayarda **sağ tıkla**): *Arşivle*,
+*Sessize al*, *Okunmadı / Okundu olarak işaretle*, *Sohbeti sil*. Okunmamış
+mesaj sayısı listede görünür.
+
+- **Arşiv:** Arşivlenen sohbet listeden kalkar, Ayarlar → Gizlilik →
+  **Arşivlenmiş sohbetler** altında durur ve oradan geri taşınır. Arşivdeki
+  sohbetlere mesaj gelmeye devam eder ama **hiçbir zaman bildirim gelmez**;
+  yeni mesaj gelince de arşivde kalır.
+- **Sessize al:** O sohbetten bildirim gelmez.
+- **Sohbeti sil:** Mesajlar yalnızca bu cihazdan silinir; kişi listede kalır.
+  Karşı taraftaki mesajlar silinmez (sunucu yok).
+
+Arşiv, sessiz ve okundu bilgisi de şifreli kasada tutulur.
+
+### Fotoğraf, tek gösterimlik fotoğraf ve sesli mesaj
+
+- **Ataç:** *Galeriden fotoğraf*, *Kamerayla çek* (telefonda), *Dosya* ya da
+  *Tek gösterimlik fotoğraf*. Fotoğrafların konum ve kamera bilgileri (EXIF)
+  gönderilmeden silinir.
+- **Tek gösterimlik fotoğraf:** Sohbette önizlemesi yoktur. Alan kişi bir kez
+  açar, 10 saniye görünür; açıldığı anda dosyası silinir ve gönderene
+  "açıldı" bilgisi gider. Gönderen kendi fotoğrafını saklamaz, açamaz;
+  kaydedilemez, yedeğe girmez. Açılmayan tek gösterimlik fotoğraf en geç 2
+  haftada silinir. Ekran görüntüsü engellidir, ama karşı taraf ekranı başka
+  bir telefonla fotoğraflayabilir.
+- **Sesli mesaj** (🎙): Kayıt düğmesine basınca başlar, *Gönder* ya da
+  *İptal* ile biter (en fazla 5 dakika). Ayarlar → Gizlilik → **Sesimi gizle**
+  (varsayılan açık): ses, cihazdan çıkmadan **robot sesine** çevrilir. Gerçek
+  ses tonu ve vurgu yerine tek düze yapay bir ses gelir, gırtlak yapısı her
+  kayıtta rastgele kaydırılır; söylenenler anlaşılır ama ses tanınmaz.
+  Kesin garanti değildir: kelime seçimi, şive ve konuşma hızı kalır. Orijinal
+  kayıt saklanmaz, gönderilmez.
+
+### Kişi eklerken QR kodu
+
+Profilindeki QR kod, içinde kişi kartın olan bir `pippop://add/…`
+bağlantısıdır. Arkadaşın onu **PipPop'ta (Kişi ekle → QR kodu okut)** ya da
+**telefonunun normal kamerasıyla** okutabilir; kamera PipPop'u açar ve
+"Ekle" demeden önce kartı gösterir. Uzaktaki biri için kartı kopyalayıp
+göndermek de çalışır.
 
 ### Konum gönderme
 
@@ -371,11 +417,12 @@ Ayrıntılı tehdit modeli: [SECURITY.md](SECURITY.md).
 
 Her sürüm git'te `vX.Y.Z` etiketiyle işaretlenir (`git tag`). Kurulum
 dosyalarının ve indirilen paketlerin adında sürüm yazar
-(ör. `PipPop-0.6.0-windows-msi` → `PipPop_0.6.0_x64_en-US.msi`). Uygulama
+(ör. `PipPop-0.7.0-windows-msi` → `PipPop_0.7.0_x64_en-US.msi`). Uygulama
 içinde sürüm, kilit ekranının altında ve Ayarlar → Hakkında'da görünür.
 
 | Sürüm | Öne çıkanlar |
 |---|---|
+| 0.7.0 | Sohbet menüsü (arşiv, sessize al, okunmadı, sil), tek gösterimlik fotoğraf, sesli mesaj ve robot sesi, galeri/kamera, uygulama içi QR okuma ve `pippop://` bağlantısı, ekran görüntüsü engeli ve bulanıklaştırma her zaman açık, klavye düzeltmeleri (telefonda Enter alt satır) |
 | 0.6.0 | Bildirimler (mesaj içeriği gösterilmez), konum gönderme, iPhone sürümü (deneme; ekran görüntüsü engeli, TestFlight) |
 | 0.5.1 | Güvenlik güncellemesi: serde_json 1.0.157 (RUSTSEC-2026-0649, -0650); bilinen açık varsa kurulum dosyası üretilmez |
 | 0.5.0 | Güvenlik düzeltmeleri: silinen mesaj geri gelmez, yabancı istek/mesaj sınırları, ağ saldırılarına dayanıklılık, köprüler şifreli, kurulum dosyası parmak izleri ([SECURITY.md](SECURITY.md) #16–27) |

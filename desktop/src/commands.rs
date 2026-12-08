@@ -191,6 +191,9 @@ pub async fn status(state: S<'_>) -> R<Status> {
 pub async fn create_account(state: S<'_>, passphrase: String) -> R<()> {
     require_strong(&passphrase)?;
     state.create_account(&passphrase).await?;
+    state
+        .fresh_account
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     crate::start_network(state.inner().clone());
     Ok(())
 }
@@ -236,6 +239,27 @@ pub fn set_screen_guard(window: tauri::WebviewWindow, on: bool) -> bool {
     }
 }
 
+/// Screenshots are allowed only while the recovery words are shown for the
+/// first time, right after the account is made. Desktop: switches the
+/// window's capture protection; iPhone: the screenshot guard.
+/// Allowing works only once, right after the account was made; turning the
+/// protection back on always works.
+#[tauri::command]
+pub fn allow_capture(window: tauri::WebviewWindow, state: S<'_>, allowed: bool) {
+    use std::sync::atomic::Ordering;
+    if allowed && !state.fresh_account.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = crate::ios_privacy::set_screen_guard(&window, !allowed);
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = window.set_content_protected(!allowed);
+    }
+}
+
 /// The window was used: restarts the idle timer of the automatic lock.
 #[tauri::command]
 pub fn touch(state: S<'_>) {
@@ -245,7 +269,7 @@ pub fn touch(state: S<'_>) {
 }
 
 #[tauri::command]
-pub async fn set_security(state: S<'_>, auto_lock_mins: u32, wipe_after: u32, blur: bool) -> R<()> {
+pub async fn set_security(state: S<'_>, auto_lock_mins: u32, wipe_after: u32) -> R<()> {
     if state.is_screen_locked() {
         return Err(t("Uygulama kilitli.", "The app is locked."));
     }
@@ -256,7 +280,6 @@ pub async fn set_security(state: S<'_>, auto_lock_mins: u32, wipe_after: u32, bl
         let mut c = state.config.lock().unwrap();
         c.auto_lock_mins = auto_lock_mins;
         c.wipe_after = wipe_after;
-        c.blur = blur;
     }
     state.touch();
     state.save_config();
@@ -371,7 +394,8 @@ pub struct Profile {
 pub async fn profile(state: S<'_>) -> R<Profile> {
     with_node(&state, |_, node, _| {
         let card = node.engine.my_card();
-        let qr = QrCode::with_error_correction_level(card.as_bytes(), EcLevel::L)
+        let link = format!("{LINK_PREFIX}{card}");
+        let qr = QrCode::with_error_correction_level(link.as_bytes(), EcLevel::L)
             .map(|c| {
                 c.render::<svg::Color<'_>>()
                     .min_dimensions(320, 320)
@@ -394,8 +418,35 @@ pub async fn contacts(state: S<'_>) -> R<Vec<ContactInfo>> {
     with_node(&state, |_, node, _| Ok(node.engine.contacts(unix_now()))).await
 }
 
+/// What a contact QR code holds: `pippop://add/<card>`, so the camera app
+/// opens PipPop. The card alone (copied text) works too.
+pub const LINK_PREFIX: &str = "pippop://add/";
+
+/// The card inside a pippop:// link (or a bare card); `None` for anything
+/// else. Only the characters a card can contain are kept.
+pub fn card_from_link(text: &str) -> Option<String> {
+    let t = text.trim();
+    let card = t.strip_prefix(LINK_PREFIX).unwrap_or(t);
+    let ok = card.starts_with("pippop")
+        && card.len() <= 8 * 1024
+        && card
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '='));
+    ok.then(|| card.to_owned())
+}
+
+/// The card a pippop:// link brought, once (the window then asks the user).
+#[tauri::command]
+pub fn take_pending_card(state: S<'_>) -> Option<String> {
+    if state.is_screen_locked() {
+        return None;
+    }
+    state.pending_card.lock().unwrap().take()
+}
+
 #[tauri::command]
 pub async fn add_contact(state: S<'_>, card: String, nickname: String) -> R<String> {
+    let card = card_from_link(&card).unwrap_or(card);
     let token = with_node(&state, |_, node, _| {
         node.engine
             .add_contact(&card, &nickname, unix_now())
@@ -509,6 +560,173 @@ pub async fn send_file(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "dosya".into());
+    send_bytes(&state, conversation, data, name, caption)
+        .await
+        .map(Some)
+}
+
+/// A photo picked in the window (gallery or camera; iOS shows its own
+/// picker for these). Only the bytes come from the page, never a path.
+#[tauri::command]
+pub async fn send_picked(
+    state: S<'_>,
+    conversation: Conversation,
+    name: String,
+    data: String,
+    view_once: bool,
+) -> R<StoredMessage> {
+    let data = STANDARD
+        .decode(data.as_bytes())
+        .map_err(|_| t("Dosya okunamadı.", "Couldn't read the file."))?;
+    if data.len() > pippop_core::attachment::MAX_ATTACHMENT_SIZE {
+        return Err(t(
+            "Dosya en fazla 25 MB olabilir.",
+            "Files can be at most 25 MB.",
+        ));
+    }
+    if !view_once {
+        return send_bytes(
+            &state,
+            conversation,
+            data,
+            safe_file_name(&name),
+            String::new(),
+        )
+        .await;
+    }
+    let photo = tokio::task::spawn_blocking(move || pippop_core::media::prepare_photo(&data))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(tr)?;
+    // Our own copy is not kept: the sender cannot open it either.
+    with_node(&state, move |_, node, sends| {
+        let (msg, packets) = node
+            .engine
+            .send_view_once(&conversation, &photo.jpeg, "image/jpeg", unix_now())
+            .map_err(tr)?;
+        Shared::originate(node, packets, sends);
+        Ok(msg)
+    })
+    .await
+}
+
+/// Open a received view-once photo: returns it once (base64) and deletes
+/// the file. The page shows it for ten seconds.
+#[tauri::command]
+pub async fn open_view_once(state: S<'_>, conversation: Conversation, id: String) -> R<String> {
+    let data = with_node(&state, |shared, node, sends| {
+        let (attachment_id, packets) = node
+            .engine
+            .open_view_once(&conversation, &id, unix_now())
+            .map_err(|_| {
+            t(
+                "Bu fotoğraf zaten açıldı.",
+                "This photo was already opened.",
+            )
+        })?;
+        Shared::originate(node, packets, sends);
+        let data = shared.load_file(node, &attachment_id);
+        shared.remove_files(&[pippop_core::engine::RemovedMessage {
+            conversation: conversation.clone(),
+            id: id.clone(),
+            attachment_id: Some(attachment_id),
+        }]);
+        data.ok_or_else(|| t("Fotoğraf bulunamadı.", "Photo not found."))
+    })
+    .await?;
+    Ok(STANDARD.encode(data))
+}
+
+/// A voice message: 16 kHz mono 16-bit samples (base64) recorded in the
+/// window. With "Hide my voice" on (the default) it leaves as a robot
+/// voice; the original recording is never stored or sent.
+#[tauri::command]
+pub async fn send_voice(state: S<'_>, conversation: Conversation, pcm: String) -> R<StoredMessage> {
+    use pippop_core::voice;
+    let bytes = zeroize::Zeroizing::new(
+        STANDARD
+            .decode(pcm.as_bytes())
+            .map_err(|_| t("Ses kaydı okunamadı.", "Couldn't read the recording."))?,
+    );
+    let samples: zeroize::Zeroizing<Vec<i16>> = zeroize::Zeroizing::new(
+        bytes
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect(),
+    );
+    if samples.len() < voice::RATE as usize / 2 {
+        return Err(t("Ses kaydı çok kısa.", "The recording is too short."));
+    }
+    if samples.len() > voice::MAX_SAMPLES {
+        return Err(t(
+            "Ses kaydı en fazla 5 dakika olabilir.",
+            "Voice messages can be at most 5 minutes.",
+        ));
+    }
+    let masked = state.config.lock().unwrap().voice_mask;
+    let wav = tokio::task::spawn_blocking(move || -> R<Vec<u8>> {
+        if masked {
+            let p = voice::MaskParams::random().map_err(tr)?;
+            Ok(voice::wav(&voice::mask(&samples, p), voice::RATE))
+        } else {
+            Ok(voice::wav(&samples, voice::RATE))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    send_bytes(
+        &state,
+        conversation,
+        wav,
+        t("ses.wav", "voice.wav"),
+        String::new(),
+    )
+    .await
+}
+
+/// "Hide my voice" on or off.
+#[tauri::command]
+pub fn set_voice_mask(state: S<'_>, on: bool) -> R<()> {
+    if state.is_screen_locked() {
+        return Err(t("Uygulama kilitli.", "The app is locked."));
+    }
+    state.config.lock().unwrap().voice_mask = on;
+    state.save_config();
+    Ok(())
+}
+
+/// Archive, mute or mark a conversation (read / unread).
+#[tauri::command]
+pub async fn conversation_action(
+    state: S<'_>,
+    conversation: Conversation,
+    action: String,
+) -> R<()> {
+    with_node(&state, |_, node, _| {
+        let e = &mut node.engine;
+        match action.as_str() {
+            "archive" => e.set_archived(&conversation, true),
+            "unarchive" => e.set_archived(&conversation, false),
+            "mute" => e.set_muted(&conversation, true),
+            "unmute" => e.set_muted(&conversation, false),
+            "unread" => e.mark_unread(&conversation),
+            "read" => e.mark_read(&conversation, unix_now()),
+            _ => return Err(t("Bilinmeyen işlem.", "Unknown action.")),
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Photos are cleaned (EXIF/GPS removed, downscaled); then the file is
+/// sent and our copy kept.
+async fn send_bytes(
+    state: &Arc<Shared>,
+    conversation: Conversation,
+    data: Vec<u8>,
+    name: String,
+    caption: String,
+) -> R<StoredMessage> {
     let mime = infer::get(&data)
         .map(|k| k.mime_type().to_owned())
         .unwrap_or_else(|| "application/octet-stream".into());
@@ -528,7 +746,7 @@ pub async fn send_file(
         (data, mime, name, None)
     };
     let (bytes, mime, name, thumb) = prepared;
-    with_node(&state, move |shared, node, sends| {
+    with_node(state, move |shared, node, sends| {
         let (msg, packets) = node
             .engine
             .send_attachment(
@@ -545,7 +763,7 @@ pub async fn send_file(
             shared.store_file(node, attachment_id, &bytes);
         }
         Shared::originate(node, packets, sends);
-        Ok(Some(msg))
+        Ok(msg)
     })
     .await
 }
@@ -554,6 +772,9 @@ pub async fn send_file(
 #[tauri::command]
 pub async fn attachment_data(state: S<'_>, attachment_id: String) -> R<Option<String>> {
     with_node(&state, |shared, node, _| {
+        if node.engine.is_view_once_file(&attachment_id) {
+            return Ok(None);
+        }
         Ok(shared
             .load_file(node, &attachment_id)
             .map(|d| STANDARD.encode(d)))
@@ -569,6 +790,12 @@ pub async fn save_attachment(
     name: String,
 ) -> R<bool> {
     let data = with_node(&state, |shared, node, _| {
+        if node.engine.is_view_once_file(&attachment_id) {
+            return Err(t(
+                "Tek gösterimlik fotoğraflar kaydedilemez.",
+                "View-once photos can't be saved.",
+            ));
+        }
         shared.load_file(node, &attachment_id).ok_or_else(|| {
             t(
                 "Dosya henüz tamamlanmadı.",

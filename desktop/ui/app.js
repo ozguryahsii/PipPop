@@ -40,11 +40,11 @@ if (IOS) {
   window.addEventListener("unhandledrejection", (e) => show("Hata: " + (e.reason && (e.reason.message || e.reason))));
 }
 
-// iPhone screenshot guard (see desktop/src/ios_privacy.rs). Apple does not
-// document the trick it uses, so it must prove that taps still arrive: if
-// a session with the guard on ends without a single tap, the next start
-// turns it off. Turned on from Settings, it is undone after 10 s without
-// a tap.
+// iPhone screenshot guard (see desktop/src/ios_privacy.rs). Always on;
+// there is no switch. Apple does not document the trick it uses, so it must
+// prove that taps still arrive: if a session with the guard on ends without
+// a single tap, the next start quietly leaves it off on this iPhone, rather
+// than leave an app that cannot be used.
 const shotGuard = {
   on: () => IOS && localStorage.getItem("shotGuard") !== "off",
   async apply(on) {
@@ -65,7 +65,6 @@ if (IOS) {
     // The last start with the guard on never saw a tap: leave it off.
     localStorage.removeItem("shotGuardPending");
     localStorage.setItem("shotGuard", "off");
-    localStorage.setItem("shotGuardFailed", "1");
   }
   window.addEventListener("load", () => setTimeout(() => { if (shotGuard.on()) shotGuard.apply(true); }, 300));
 }
@@ -193,6 +192,8 @@ function shortTime(secs) {
 // Removes every message and name from the window (lock).
 function clearSensitive() {
   closeModal();
+  for (const n of document.querySelectorAll(".once-layer")) n.remove();
+  if (rec.on) stopRecording(false);
   closeChat();
   state.contacts = state.groups = state.convs = [];
   state.imageCache = {};
@@ -305,8 +306,8 @@ $("create-form").addEventListener("submit", (ev) => {
   }
   withBusy(async () => {
     await invoke("create_account", { passphrase: p1 });
-    // Show the recovery words once, right away.
-    setTimeout(() => showWords(p1), 300);
+    // Show the recovery words once, right away (screenshots allowed here only).
+    setTimeout(() => showWords(p1, true), 300);
   });
 });
 
@@ -405,11 +406,11 @@ async function showMain() {
   if (!st.unlocked) return showLock();
   applyTheme(st.config.theme);
   await initLang(st.config.lang);
-  state.blur = st.config.blur;
   $("me-token").textContent = st.token;
   setPresenceUi(st.presence || "online");
   renderNet(st.net);
   await refreshSidebar();
+  offerPendingCard();
   // Ask for notification permission once (iPhone and macOS show a prompt).
   if ((st.config.notify || "generic") !== "off" && !localStorage.getItem("notifyAsked")) {
     localStorage.setItem("notifyAsked", "1");
@@ -541,7 +542,12 @@ function previewOf(m) {
   const c = m.content;
   if (c.Text !== undefined && parseGeo(c.Text)) return who + "📍 " + L("Konum");
   if (c.Text !== undefined) return who + c.Text;
-  if (c.Attachment) return who + (c.Attachment.mime.startsWith("image/") ? L("Fotoğraf") : c.Attachment.name);
+  if (c.Attachment) {
+    const a = c.Attachment;
+    if (a.view_once) return who + "👁 " + L("Tek gösterimlik fotoğraf");
+    if (a.mime.startsWith("audio/")) return who + "🎙 " + L("Sesli mesaj");
+    return who + (a.mime.startsWith("image/") ? L("Fotoğraf") : a.name);
+  }
   if (c.TimerChanged) return L("Kaybolan mesajlar: {t}", { t: timerLabel(c.TimerChanged.secs) });
   return "";
 }
@@ -550,21 +556,106 @@ function renderConversations() {
   const list = $("conv-list");
   list.replaceChildren();
   const q = $("search").value.trim().toLocaleLowerCase(LOCALE());
-  for (const s of state.convs) {
+  // Archived chats live under Settings → Privacy → Archived chats.
+  for (const s of state.convs.filter((x) => !x.archived)) {
     if (q && !s.title.toLocaleLowerCase(LOCALE()).includes(q)) continue;
-    const isGroup = s.conversation.Group !== undefined;
-    const li = el("li", { onclick: () => openConversation(s.conversation) },
-      avatar(s.conversation, s.title),
-      el("div", { cls: "conv-main" },
-        el("div", { cls: "conv-name" },
-          el("span", { text: s.title }),
-          !isGroup && isVerified(s.conversation.Direct) ? badge() : null),
-        el("div", { cls: "preview", text: previewOf(s.last) })),
-      el("span", { cls: "time", text: s.last ? shortTime(s.last.sent_at) : "" }),
-    );
+    const li = convItem(s);
     if (same(s.conversation, state.current)) li.classList.add("active");
     list.append(li);
   }
+}
+
+function convItem(s, onOpen) {
+  const isGroup = s.conversation.Group !== undefined;
+  const open = onOpen || (() => openConversation(s.conversation));
+  const li = el("li", {},
+    avatar(s.conversation, s.title),
+    el("div", { cls: "conv-main" },
+      el("div", { cls: "conv-name" },
+        el("span", { text: s.title }),
+        !isGroup && isVerified(s.conversation.Direct) ? badge() : null,
+        s.muted ? el("span", { cls: "muted-ic", title: L("Sessizde") }, icon("bell-off", 13)) : null),
+      el("div", { cls: "preview", text: previewOf(s.last) })),
+    el("div", { cls: "conv-side" },
+      el("span", { cls: "time", text: s.last ? shortTime(s.last.sent_at) : "" }),
+      s.unread ? el("span", { cls: "unread", text: s.unread > 99 ? "99+" : String(s.unread) }) : null),
+  );
+  if (s.unread) li.classList.add("has-unread");
+  onPress(li, open, () => convMenu(s));
+  return li;
+}
+
+// Click opens; a long press (phones) or a right click (computers) opens the
+// conversation's menu instead.
+function onPress(node, onClick, onMenu) {
+  let timer = null;
+  let fired = false;
+  let start = null;
+  node.addEventListener("touchstart", (ev) => {
+    fired = false;
+    start = ev.touches[0] && { x: ev.touches[0].clientX, y: ev.touches[0].clientY };
+    timer = setTimeout(() => {
+      fired = true;
+      timer = null;
+      onMenu();
+    }, 480);
+  }, { passive: true });
+  const cancel = () => { clearTimeout(timer); timer = null; };
+  node.addEventListener("touchmove", (ev) => {
+    const t = ev.touches[0];
+    if (start && t && Math.hypot(t.clientX - start.x, t.clientY - start.y) > 10) cancel();
+  }, { passive: true });
+  node.addEventListener("touchend", cancel);
+  node.addEventListener("touchcancel", cancel);
+  node.addEventListener("click", (ev) => {
+    if (fired) {
+      fired = false;
+      ev.preventDefault();
+      return;
+    }
+    onClick();
+  });
+  node.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    if (!fired) onMenu();
+  });
+}
+
+function convMenu(s) {
+  const conv = s.conversation;
+  const act = async (action, done) => {
+    closeModal();
+    await call("conversation_action", { conversation: conv, action });
+    await refreshSidebar();
+    if (done) toast(done);
+    if (state.settings && !$("settings").classList.contains("hidden")) renderSettings("privacy");
+  };
+  const item = (ic, label, fn, cls) => el("button", { cls: "sheet-btn" + (cls ? " " + cls : ""), onclick: fn }, icon(ic, 17), el("span", { text: label }));
+  showModal(s.title,
+    el("div", { cls: "sheet" },
+      s.archived
+        ? item("archive", L("Arşivden çıkar"), () => act("unarchive", L("Sohbet arşivden çıkarıldı.")))
+        : item("archive", L("Arşivle"), () => {
+            if (same(conv, state.current)) closeChat();
+            act("archive", L("Arşivlendi. Ayarlar → Gizlilik → Arşivlenmiş sohbetler altında."));
+          }),
+      s.muted
+        ? item("bell", L("Sesi aç"), () => act("unmute", L("Bildirimler açıldı.")))
+        : item("bell-off", L("Sessize al"), () => act("mute", L("Bu sohbetten bildirim gelmeyecek."))),
+      s.unread
+        ? item("circle-dot", L("Okundu olarak işaretle"), () => act("read"))
+        : item("circle-dot", L("Okunmadı olarak işaretle"), () => act("unread")),
+      item("trash-2", L("Sohbeti sil"), async () => {
+        closeModal();
+        const ok = await T.dialog.ask(
+          L("Bu sohbetin tüm mesajları bu cihazdan silinsin mi? Karşı taraftaki mesajlar silinmez."),
+          { title: L("Sohbeti sil"), kind: "warning" });
+        if (!ok) return;
+        await call("clear_conversation", { conversation: conv });
+        if (same(conv, state.current)) openConversation(conv);
+        await refreshSidebar();
+        toast(L("Sohbet silindi."));
+      }, "danger")));
 }
 
 // ─────────────────────────────── conversation ───────────────────────────────
@@ -581,7 +672,16 @@ async function openConversation(conv) {
   box.replaceChildren();
   for (const m of msgs) box.append(renderMessage(m));
   box.scrollTop = box.scrollHeight;
-  $("text").focus();
+  // Phones: the keyboard opens only when the text field is tapped.
+  if (!TOUCH) $("text").focus();
+  markRead(conv);
+}
+
+async function markRead(conv) {
+  const s = state.convs.find((x) => same(x.conversation, conv));
+  if (s && !s.unread) return;
+  await invoke("conversation_action", { conversation: conv, action: "read" }).catch(() => {});
+  refreshSidebar();
 }
 
 function renderChatHeader() {
@@ -633,6 +733,8 @@ function renderMessage(m) {
 }
 
 function renderAttachment(m, a) {
+  if (a.view_once) return renderViewOnce(m, a);
+  if (a.mime.startsWith("audio/")) return renderVoice(m, a);
   const wrap = el("div");
   const isImage = a.mime.startsWith("image/");
   if (isImage) {
@@ -651,6 +753,94 @@ function renderAttachment(m, a) {
   }
   if (!a.complete && m.from && isImage) wrap.append(el("div", { cls: "hint", text: L("Önizleme · tam fotoğraf iniyor…") }));
   if (a.caption) wrap.append(el("div", { text: a.caption }));
+  return wrap;
+}
+
+// A view-once photo: never shown in the chat, opened full screen for ten
+// seconds, then gone on both sides.
+function renderViewOnce(m, a) {
+  const label = (t) => el("div", { cls: "once" }, icon("eye", 16), el("span", { text: t }));
+  if (!m.from) {
+    return label(a.opened ? L("Tek gösterimlik fotoğraf · açıldı") : L("Tek gösterimlik fotoğraf"));
+  }
+  if (a.opened) return label(L("Tek gösterimlik fotoğraf · açıldı"));
+  if (!a.complete) return label(L("Tek gösterimlik fotoğraf · iniyor…"));
+  const btn = el("button", { cls: "once-btn" }, icon("eye", 16), el("span", { text: L("Fotoğrafı aç (10 sn, tek sefer)") }));
+  btn.addEventListener("click", () => openViewOnce(m));
+  return btn;
+}
+
+async function openViewOnce(m) {
+  const conversation = state.current;
+  let b64;
+  try {
+    b64 = await call("open_view_once", { conversation, id: m.id });
+  } catch {
+    return reloadMessages();
+  }
+  const url = URL.createObjectURL(new Blob([base64ToBytes(b64)], { type: "image/jpeg" }));
+  b64 = null;
+  const img = el("img", { cls: "once-img" });
+  img.src = url;
+  img.draggable = false;
+  img.addEventListener("contextmenu", (ev) => ev.preventDefault());
+  const count = el("div", { cls: "once-count" });
+  const close = el("button", { cls: "once-close", text: L("Kapat") });
+  const layer = el("div", { cls: "once-layer" }, img, el("div", { cls: "once-bar" }, count, close));
+  document.body.append(layer);
+  let left = 10;
+  let done = false;
+  const gone = () => document.hidden && end();
+  const end = () => {
+    if (done) return;
+    done = true;
+    clearInterval(timer);
+    document.removeEventListener("visibilitychange", gone);
+    img.removeAttribute("src");
+    URL.revokeObjectURL(url);
+    layer.remove();
+    reloadMessages();
+    refreshSidebar();
+  };
+  const tick = () => {
+    count.textContent = L("{s} sn", { s: left });
+    if (left-- <= 0) end();
+  };
+  const timer = setInterval(tick, 1000);
+  tick();
+  close.addEventListener("click", end);
+  // Leaving the app or locking ends it at once.
+  document.addEventListener("visibilitychange", gone);
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+// A voice message: loaded and played on request.
+function renderVoice(m, a) {
+  const secs = Math.max(1, Math.round((a.size - 44) / 32000));
+  const dur = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+  const wrap = el("div", { cls: "voice" });
+  if (!a.complete) {
+    wrap.append(icon("mic", 16), el("span", { text: L("Sesli mesaj · iniyor…") }));
+    return wrap;
+  }
+  const play = el("button", { cls: "voice-btn" }, icon("play", 14), el("span", { text: L("Sesli mesaj · {d}", { d: dur }) }));
+  play.addEventListener("click", async () => {
+    const b64 = await invoke("attachment_data", { attachmentId: a.attachment_id }).catch(() => null);
+    if (!b64) return toast(L("Ses dosyası bulunamadı."));
+    const url = URL.createObjectURL(new Blob([base64ToBytes(b64)], { type: a.mime }));
+    const audio = el("audio");
+    audio.controls = true;
+    audio.src = url;
+    play.replaceWith(audio);
+    audio.play().catch(() => {});
+  });
+  wrap.append(play);
   return wrap;
 }
 
@@ -701,13 +891,24 @@ function appendMessage(m) {
 }
 
 // composer
+// Phones: Enter starts a new line; only the send button sends. Computers:
+// Enter sends, Shift+Enter starts a new line.
+const TOUCH = IOS || window.matchMedia("(pointer: coarse)").matches;
 const text = $("text");
+text.enterKeyHint = TOUCH ? "enter" : "send";
 text.addEventListener("keydown", (ev) => {
-  if (ev.key === "Enter" && !ev.shiftKey) {
+  if (!TOUCH && ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
     ev.preventDefault();
     $("composer").requestSubmit();
   }
 });
+// Tapping the composer's buttons must not take the focus from the text
+// field: otherwise the keyboard closes and opens again on every send.
+for (const id of ["send-btn", "attach-btn", "loc-btn", "mic-btn"]) {
+  $(id).addEventListener("pointerdown", (ev) => {
+    if (document.activeElement === text) ev.preventDefault();
+  });
+}
 text.addEventListener("input", () => {
   text.style.height = "auto";
   text.style.height = Math.min(text.scrollHeight, 160) + "px";
@@ -722,13 +923,165 @@ $("composer").addEventListener("submit", async (ev) => {
   appendMessage(m);
   refreshSidebar();
 });
-$("attach-btn").addEventListener("click", async () => {
+// iPhone: keep the chat exactly the size of the part of the screen the
+// keyboard leaves free, so nothing jumps while it opens or closes.
+if (IOS && window.visualViewport) {
+  const fit = () => {
+    const vv = window.visualViewport;
+    document.documentElement.style.setProperty("--vvh", `${vv.height}px`);
+    document.documentElement.classList.toggle("kb", vv.height < window.innerHeight - 120);
+    if (window.scrollY) window.scrollTo(0, 0);
+  };
+  window.visualViewport.addEventListener("resize", fit);
+  window.visualViewport.addEventListener("scroll", fit);
+  fit();
+}
+// Attach: gallery, camera (phones), file, or a view-once photo.
+$("attach-btn").addEventListener("click", () => {
   if (!state.current) return;
-  const m = await call("send_file", { conversation: state.current, caption: "" });
-  if (!m) return;
-  appendMessage(m);
-  refreshSidebar();
+  const conversation = state.current;
+  const item = (ic, label, fn) => el("button", { cls: "sheet-btn", onclick: () => { closeModal(); fn(); } }, icon(ic, 17), el("span", { text: label }));
+  showModal(L("Gönder"),
+    el("div", { cls: "sheet" },
+      item("image", L("Galeriden fotoğraf"), () => pickPhoto(conversation, { viewOnce: false })),
+      TOUCH ? item("camera", L("Kamerayla çek"), () => pickPhoto(conversation, { viewOnce: false, camera: true })) : null,
+      item("file", L("Dosya"), async () => {
+        const m = await call("send_file", { conversation, caption: "" });
+        if (!m) return;
+        if (same(conversation, state.current)) appendMessage(m);
+        refreshSidebar();
+      }),
+      item("eye", L("Tek gösterimlik fotoğraf"), () => pickPhoto(conversation, { viewOnce: true })),
+      el("p", { cls: "hint", text: L("Tek gösterimlik fotoğraf bir kez, 10 saniye görünür; sonra iki taraftan da silinir. Sen de tekrar açamazsın. Karşı taraf ekranı başka bir telefonla fotoğraflayabilir.") })));
 });
+
+// Photos come from the system's own picker (on iPhone: Photos, Camera or
+// Files). Only the chosen picture reaches the page, never a path.
+function pickPhoto(conversation, { viewOnce, camera }) {
+  const input = el("input");
+  input.type = "file";
+  input.accept = "image/*";
+  if (camera) input.setAttribute("capture", "environment");
+  input.style.display = "none";
+  input.addEventListener("change", async () => {
+    const file = input.files && input.files[0];
+    input.remove();
+    if (!file) return;
+    if (file.size > 25 * 1024 * 1024) return toast(L("Dosya en fazla 25 MB olabilir."));
+    toast(L("Gönderiliyor…"));
+    const data = await new Promise((ok, fail) => {
+      const r = new FileReader();
+      r.onload = () => ok(String(r.result).split(",")[1] || "");
+      r.onerror = () => fail(r.error);
+      r.readAsDataURL(file);
+    }).catch(() => null);
+    if (data === null) return toast(L("Dosya okunamadı."));
+    try {
+      const m = await call("send_picked", { conversation, name: file.name || "photo.jpg", data, viewOnce: !!viewOnce });
+      if (same(conversation, state.current)) appendMessage(m);
+      refreshSidebar();
+    } catch (_) {
+      // call() showed the error.
+    }
+  });
+  document.body.append(input);
+  input.click();
+}
+// ─────────────────────────────── voice messages ───────────────────────────────
+// Recorded here as plain samples; PipPop turns them into the robot voice
+// (Settings → Privacy → Hide my voice) before anything is stored or sent.
+const VOICE_RATE = 16000;
+const VOICE_MAX_SECS = 300;
+const rec = { on: false };
+
+$("mic-btn").addEventListener("click", () => (rec.on ? null : startRecording()));
+$("rec-cancel").addEventListener("click", () => stopRecording(false));
+$("rec-send").addEventListener("click", () => stopRecording(true));
+
+async function startRecording() {
+  if (!state.current || rec.on) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    return toast(L("Bu cihazda ses kaydı yapılamıyor."));
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  } catch {
+    return toast(L("Mikrofon izni yok. Sistem ayarlarından PipPop'a mikrofon izni ver."));
+  }
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const source = ctx.createMediaStreamSource(stream);
+  const node = ctx.createScriptProcessor(4096, 1, 1);
+  const chunks = [];
+  let samples = 0;
+  node.onaudioprocess = (ev) => {
+    const d = ev.inputBuffer.getChannelData(0);
+    chunks.push(new Float32Array(d));
+    samples += d.length;
+    if (samples / ctx.sampleRate >= VOICE_MAX_SECS) stopRecording(true);
+  };
+  source.connect(node);
+  node.connect(ctx.destination);
+  Object.assign(rec, { on: true, stream, ctx, source, node, chunks, conversation: state.current, started: Date.now() });
+  $("composer").classList.add("recording");
+  const tick = () => {
+    const s = Math.floor((Date.now() - rec.started) / 1000);
+    $("rec-time").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  };
+  tick();
+  rec.timer = setInterval(tick, 500);
+}
+
+async function stopRecording(send) {
+  if (!rec.on) return;
+  rec.on = false;
+  clearInterval(rec.timer);
+  $("composer").classList.remove("recording");
+  const { stream, ctx, source, node, chunks, conversation } = rec;
+  node.onaudioprocess = null;
+  try { source.disconnect(); node.disconnect(); } catch (_) { /* already */ }
+  for (const t of stream.getTracks()) t.stop();
+  const rate = ctx.sampleRate;
+  ctx.close().catch(() => {});
+  rec.chunks = null;
+  if (!send) return;
+  const pcm = toPcm16(chunks, rate);
+  for (const c of chunks) c.fill(0);
+  if (pcm.length < VOICE_RATE / 2) return toast(L("Ses kaydı çok kısa."));
+  toast(L("Gönderiliyor…"));
+  const bytes = new Uint8Array(pcm.buffer);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  pcm.fill(0);
+  try {
+    const m = await call("send_voice", { conversation, pcm: btoa(bin) });
+    if (same(conversation, state.current)) appendMessage(m);
+    refreshSidebar();
+  } catch (_) {
+    // call() showed the error.
+  }
+}
+
+// Down to 16 kHz (averaging) and 16-bit little-endian samples.
+function toPcm16(chunks, rate) {
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const step = rate / VOICE_RATE;
+  const out = new Int16Array(Math.floor(total / step));
+  let ci = 0, off = 0, pos = 0;
+  const next = () => {
+    while (ci < chunks.length && off >= chunks[ci].length) { ci++; off = 0; }
+    return ci < chunks.length ? chunks[ci][off++] : 0;
+  };
+  for (let i = 0; i < out.length; i++) {
+    const end = (i + 1) * step;
+    let sum = 0, n = 0;
+    while (pos < end) { sum += next(); n++; pos++; }
+    const v = Math.max(-1, Math.min(1, n ? sum / n : 0));
+    out[i] = v < 0 ? v * 32768 : v * 32767;
+  }
+  return out;
+}
+
 $("loc-btn").addEventListener("click", async () => {
   if (!state.current) return;
   const conversation = state.current;
@@ -761,12 +1114,21 @@ $("timer-select").addEventListener("change", async (ev) => {
 // ─────────────────────────────── modals ───────────────────────────────
 
 function showModal(title, ...content) {
+  if (modalClosed) closeModal();
   $("modal-title").textContent = title;
   $("modal-body").replaceChildren(...content);
   $("modal").classList.remove("hidden");
 }
+let modalClosed = null;
 function closeModal() {
   $("modal").classList.add("hidden");
+  const f = modalClosed;
+  modalClosed = null;
+  if (f) f();
+}
+// Run `f` once when the current modal closes (any way it closes).
+function onModalClose(f) {
+  modalClosed = f;
 }
 $("modal-close").addEventListener("click", closeModal);
 $("modal").addEventListener("click", (ev) => ev.target === $("modal") && closeModal());
@@ -785,7 +1147,7 @@ async function showProfile() {
     el("p", { cls: "hint", text: L("Token kullanıcı adın. Arkadaşınla yüz yüze ya da telefonda karşılaştırarak doğru kişiyi eklediğinizden emin olun.") }),
     el("div", { cls: "token-big mono", text: p.token }),
     qr,
-    el("p", { cls: "hint", text: L("Kişi kartın (QR kodun içeriği). Bunu arkadaşına gönder; o da kendi PipPop'una yapıştırsın.") }),
+    el("p", { cls: "hint", text: L("Arkadaşın bu QR kodu PipPop'ta \"Kişi ekle → QR kodu okut\" ile ya da telefonunun kamerasıyla okutabilir. Uzaktaysa aşağıdaki kartı gönder; o da kendi PipPop'una yapıştırsın.") }),
     el("div", { cls: "card-text mono", text: p.card }),
     copy,
     el("p", { cls: "hint", text: p.onion ? L("✓ Kartında Tor adresin var: arkadaşların seni farklı şehirlerden de bulabilir.") : L("Tor adresin henüz hazır değil. Hazır olunca kartın otomatik güncellenir ve kişilerine iletilir.") }),
@@ -793,7 +1155,9 @@ async function showProfile() {
 }
 $("me-token").addEventListener("click", showProfile);
 
-$("add-contact-btn").addEventListener("click", () => {
+$("add-contact-btn").addEventListener("click", () => showAddContact());
+
+function showAddContact(prefill) {
   const card = el("textarea");
   card.rows = 5;
   card.placeholder = L("Arkadaşının kişi kartını buraya yapıştır (pippop2.… ile başlar)");
@@ -811,10 +1175,59 @@ $("add-contact-btn").addEventListener("click", () => {
       err.textContent = String(e);
     }
   } });
-  showModal(L("Kişi ekle"), card, nick, err, add,
+  if (prefill) card.value = prefill;
+  const scan = TOUCH ? el("button", { onclick: async () => {
+    const text = await scanQr();
+    if (text) {
+      showAddContact(text);
+    } else {
+      showAddContact(card.value);
+    }
+  } }, icon("scan-line", 16), L("QR kodu okut")) : null;
+  showModal(L("Kişi ekle"), scan, card, nick, err, add,
+    prefill ? el("p", { cls: "hint", text: L("Kart okundu. Doğru kişi olduğundan eminsen \"Ekle\"ye bas.") }) : null,
     el("p", { cls: "hint", text: L("Sadece bir tarafın eklemesi yeterli: ilk mesajında kartın da gider, karşı taraf isteği kabul eder.") }));
-  card.focus();
-});
+  if (!TOUCH) card.focus();
+}
+
+// The phone's camera reads a contact's QR code. The camera picture lies
+// under the (now see-through) page; the page draws a frame and "Cancel".
+async function scanQr() {
+  closeModal();
+  const P = "plugin:barcode-scanner|";
+  try {
+    let perm = await invoke(P + "check_permissions");
+    if (perm && perm.camera !== "granted") perm = await invoke(P + "request_permissions");
+    if (perm && perm.camera !== "granted") {
+      toast(L("Kamera izni yok. Sistem ayarlarından PipPop'a kamera izni ver."));
+      return null;
+    }
+  } catch (_) {
+    toast(L("Bu cihazda QR okunamıyor. Kartı yapıştır."));
+    return null;
+  }
+  document.documentElement.classList.add("scanning");
+  const ui = el("div", { id: "scan-ui" },
+    el("div", { cls: "scan-frame" }),
+    el("p", { text: L("Arkadaşının PipPop QR kodunu çerçeveye getir.") }),
+    el("button", { text: L("Vazgeç"), onclick: () => invoke(P + "cancel").catch(() => {}) }));
+  document.body.append(ui);
+  try {
+    const r = await invoke(P + "scan", { windowed: true, formats: ["QR_CODE"] });
+    return r && r.content ? String(r.content) : null;
+  } catch (_) {
+    return null;
+  } finally {
+    ui.remove();
+    document.documentElement.classList.remove("scanning");
+  }
+}
+
+// A pippop:// link (a QR code read with the Camera app) brought a card.
+async function offerPendingCard() {
+  const card = await invoke("take_pending_card").catch(() => null);
+  if (card) showAddContact(card);
+}
 
 $("new-group-btn").addEventListener("click", () => {
   const name = el("input");
@@ -947,6 +1360,7 @@ $("settings-back").addEventListener("click", () => {
 async function openSettings(section) {
   const [st, receipts] = await Promise.all([invoke("status"), invoke("receipts_enabled")]);
   if (!st.unlocked) return showLock();
+  await refreshSidebar();
   state.settings = { st, receipts };
   showScreen("settings");
   renderSettings(section);
@@ -958,6 +1372,32 @@ function renderSettings(section) {
   const pane = $("set-pane");
   pane.replaceChildren(...PANES[section](state.settings));
   $("set-pane").parentElement.scrollTop = 0;
+}
+
+// Archived chats: open one, or move it back to the list (long press or
+// right click for the other choices).
+function archivedList() {
+  const archived = state.convs.filter((s) => s.archived);
+  if (!archived.length) {
+    return el("p", { cls: "note", text: L("Arşivlenmiş sohbet yok. Bir sohbeti arşivlemek için listede üstüne basılı tut (bilgisayarda sağ tıkla). Arşivdeki sohbetlere mesaj gelmeye devam eder ama bildirim gelmez.") });
+  }
+  const list = el("ul", { cls: "archived" });
+  for (const s of archived) {
+    const li = convItem(s, () => {
+      showScreen("main");
+      openConversation(s.conversation);
+    });
+    li.append(el("button", { cls: "unarchive", text: L("Arşivden çıkar"), onclick: async (ev) => {
+      ev.stopPropagation();
+      await call("conversation_action", { conversation: s.conversation, action: "unarchive" });
+      await refreshSidebar();
+      renderSettings("privacy");
+      toast(L("Sohbet arşivden çıkarıldı."));
+    } }));
+    list.append(li);
+  }
+  return el("div", { cls: "grp" }, list,
+    el("p", { cls: "note in", text: L("Arşivdeki sohbetlere mesaj gelmeye devam eder ama bildirim gelmez.") }));
 }
 
 // Small building blocks for the settings pages.
@@ -986,8 +1426,7 @@ function choice(items, value, onchange) {
 async function saveSecurity(patch) {
   const c = state.settings.st.config;
   Object.assign(c, patch);
-  await call("set_security", { autoLockMins: c.auto_lock_mins, wipeAfter: c.wipe_after, blur: c.blur });
-  state.blur = c.blur;
+  await call("set_security", { autoLockMins: c.auto_lock_mins, wipeAfter: c.wipe_after });
 }
 
 const PANES = {
@@ -1006,7 +1445,14 @@ const PANES = {
           await call("set_receipts", { on });
           state.settings.receipts = on;
         })),
+      row(L("Sesimi gizle"), L("Sesli mesajların robot sesiyle gider: söylediklerin anlaşılır ama sesin tanınmaz. Kelime seçimin ve konuşma tarzın yine de seni ele verebilir."),
+        toggle(st.config.voice_mask !== false, async (on) => {
+          await call("set_voice_mask", { on });
+          st.config.voice_mask = on;
+        })),
     ),
+    el("div", { cls: "lbl", text: L("Arşivlenmiş sohbetler") }),
+    archivedList(),
     el("p", { cls: "note", text: L("Telefon, e-posta ya da isim istenmez. Kişilerin seni yalnızca token'ınla tanır.") }),
   ],
 
@@ -1026,31 +1472,10 @@ const PANES = {
         row(L("Otomatik kilit"), L("Mesajlar kilitliyken de gelmeye devam eder."),
           choice([[5, L("5 dakika")], [15, L("15 dakika")], [60, L("1 saat")], [0, L("Kapalı")]], c.auto_lock_mins,
             (v) => saveSecurity({ auto_lock_mins: Number(v) }))),
-        IOS ? row(L("Ekran görüntüsünü engelle"), L("Ekran görüntüsünde ve kayıtta PipPop boş görünür."),
-          toggle(shotGuard.on(), async (on) => {
-            localStorage.setItem("shotGuard", on ? "on" : "off");
-            localStorage.removeItem("shotGuardFailed");
-            const ok = await shotGuard.apply(on);
-            if (!on) return;
-            if (!ok) {
-              localStorage.setItem("shotGuard", "off");
-              toast(L("Bu iPhone'da ekran görüntüsü engellenemiyor."));
-              return;
-            }
-            toast(L("Açıldı. Dokunabildiğini göstermek için ekrana bir kez dokun."));
-            setTimeout(async () => {
-              if (localStorage.getItem("shotGuardPending") !== "1") return;
-              await shotGuard.apply(false);
-              localStorage.removeItem("shotGuardPending");
-              localStorage.setItem("shotGuard", "off");
-              toast(L("Dokunma algılanmadı, ekran görüntüsü engeli kapatıldı."));
-            }, 10000);
-          })) : null,
-        row(L("Arka planda gizle"), L("Başka pencereye geçince içerik bulanıklaşır."),
-          toggle(c.blur, (on) => saveSecurity({ blur: on }))),
         row(L("Şimdi kilitle"), L("Ağ durur, anahtarlar bellekten silinir."),
           el("button", { onclick: async () => { await invoke("lock"); showLock(); } }, icon("lock", 14), L("Kilitle")))),
       el("p", { cls: "note", text: L("Yanlış parolalarda bekleme süresi artar: 3 denemede 5 dakika, 12 denemeden sonra 24 saat.") }),
+      el("p", { cls: "note", text: L("Ekran görüntüsü ve ekran kaydı engeli ile başka pencereye geçince bulanıklaştırma her zaman açıktır.") }),
       el("div", { cls: "lbl", text: L("Acil durum") }),
       group(
         row(L("Yanlış parolada her şeyi sil"), L("Geri alınamaz."),
@@ -1166,15 +1591,29 @@ function askPassword(title, fn, hint) {
   pw.focus();
 }
 
-async function showWords(password) {
+// Screenshots: allowed only on the first showing of the recovery words.
+async function allowCapture(on) {
+  if (IOS) {
+    if (shotGuard.on()) await shotGuard.apply(!on);
+  } else {
+    await invoke("allow_capture", { allowed: on }).catch(() => {});
+  }
+}
+
+async function showWords(password, first) {
   const words = (await invoke("recovery_words", { passphrase: password })).split(" ");
   const grid = el("div", { cls: "words mono" },
     ...words.map((w, i) => el("span", {}, el("b", { text: `${i + 1}.` }), w)));
+  if (first) await allowCapture(true);
   showModal(L("Kurtarma kelimelerin"),
     el("p", { cls: "hint", text: L("Bu 24 kelimeyi kâğıda yaz ve güvenli bir yerde sakla. Bilgisayarın bozulursa ya da format atarsan aynı token ve aynı Tor adresiyle geri dönersin.") }),
     grid,
-    el("p", { cls: "warn", text: L("Kelimeleri bilen herkes senin yerine geçebilir. Fotoğrafını çekme, kimseyle paylaşma. Kişilerin ve mesajların kelimelerde yoktur; onlar için şifreli yedek al.") }),
+    first
+      ? el("p", { cls: "warn", text: L("Ekran görüntüsünü şimdi alabilirsin: bu ekran kapandıktan sonra PipPop'ta ekran görüntüsü alınamaz ve kelimelerin ekran görüntüsünü bir daha uygulamadan alamazsın. Dikkat: fotoğrafların iCloud'a ya da başka bir buluta yedekleniyorsa ekran görüntüsü de oraya gider. En güvenlisi kâğıda yazmak.") })
+      : null,
+    el("p", { cls: "warn", text: L("Kelimeleri bilen herkes senin yerine geçebilir. Kimseyle paylaşma. Kişilerin ve mesajların kelimelerde yoktur; onlar için şifreli yedek al.") }),
     el("button", { cls: "primary", text: L("Yazdım"), onclick: closeModal }));
+  if (first) onModalClose(() => allowCapture(false));
 }
 
 function showBackup() {
@@ -1293,10 +1732,10 @@ for (const ev of ["mousemove", "mousedown", "keydown", "wheel", "touchstart"]) {
   }, { passive: true });
 }
 
-// On iPhone the content is always hidden while the app is in the background,
-// so the picture in the app switcher shows nothing readable.
+// The content is always hidden while the window is in the background, so
+// the app switcher and other windows show nothing readable.
 function setBlurred(on) {
-  document.body.classList.toggle("blurred", on && (IOS || !!state.blur) && $("lock").classList.contains("hidden"));
+  document.body.classList.toggle("blurred", on && $("lock").classList.contains("hidden"));
 }
 window.addEventListener("blur", () => setBlurred(true));
 window.addEventListener("focus", () => setBlurred(false));
@@ -1309,6 +1748,9 @@ async function onEvent(e) {
   switch (e.type) {
     case "message":
       appendMessage(e);
+      if (e.from && same(e.conversation, state.current) && !document.hidden) {
+        await invoke("conversation_action", { conversation: e.conversation, action: "read" }).catch(() => {});
+      }
       break;
     case "delivered":
       if (same(e.conversation, state.current)) {
@@ -1327,7 +1769,10 @@ async function onEvent(e) {
       break;
     case "attachment_complete":
       delete state.progress[e.message_id];
-      if (same(e.conversation, state.current)) openConversation(state.current);
+      if (same(e.conversation, state.current)) reloadMessages();
+      break;
+    case "viewed":
+      if (same(e.conversation, state.current)) reloadMessages();
       break;
     case "contact_request":
       toast(L("Yeni kişi isteği geldi."));
@@ -1354,6 +1799,8 @@ $("chat-back").addEventListener("click", () => {
   renderConversations();
 });
 $("attach-btn").append(icon("paperclip", 18));
+$("mic-btn").append(icon("mic", 18));
+$("rec-send").prepend(icon("send", 15));
 $("loc-btn").append(icon("map-pin", 18));
 $("send-btn").prepend(icon("send", 15));
 $("timer-ic").replaceWith(icon("timer", 14));
@@ -1363,16 +1810,15 @@ async function boot() {
   await T.event.listen("pippop://event", (ev) => onEvent(ev.payload));
   await T.event.listen("pippop://status", (ev) => renderNet(ev.payload));
   await T.event.listen("pippop://locked", () => showLock());
+  await T.event.listen("pippop://add-card", () => {
+    if (!$("main").classList.contains("hidden")) offerPendingCard();
+  });
   await T.event.listen("pippop://removed", (ev) => {
     for (const r of ev.payload) document.querySelector(`.msg[data-id="${r.id}"]`)?.remove();
     refreshSidebar();
   });
   const st = await invoke("status");
   await initLang(st.config.lang);
-  if (localStorage.getItem("shotGuardFailed") === "1") {
-    localStorage.removeItem("shotGuardFailed");
-    toast(L("Ekran görüntüsü engeli bu iPhone'da dokunmayı bozdu ve kapatıldı."));
-  }
   if (st.unlocked) showMain();
   else showLock();
 }

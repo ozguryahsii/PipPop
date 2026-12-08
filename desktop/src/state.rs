@@ -108,6 +108,13 @@ pub struct Config {
     /// shown: a notification can be read on a locked screen.
     #[serde(default = "default_notify")]
     pub notify: String,
+    /// "Hide my voice": voice messages are sent as a robot voice.
+    #[serde(default = "default_true")]
+    pub voice_mask: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_notify() -> String {
@@ -134,6 +141,7 @@ impl Default for Config {
             theme: default_theme(),
             lang: String::new(),
             notify: default_notify(),
+            voice_mask: true,
         }
     }
 }
@@ -206,6 +214,12 @@ pub struct Shared {
     /// The window is in front (desktop: focused; iPhone: on screen).
     /// Notifications are shown only while it is not.
     pub in_front: AtomicBool,
+    /// A contact card from a pippop:// link (QR code read with the camera
+    /// app), waiting for the user to confirm adding it.
+    pub pending_card: std::sync::Mutex<Option<String>>,
+    /// The account was just made: its recovery words may be screenshotted
+    /// once (see `allow_capture`).
+    pub fresh_account: AtomicBool,
 }
 
 /// Result of a password check.
@@ -255,6 +269,8 @@ impl Shared {
             screen_locked: AtomicBool::new(false),
             last_active: AtomicU64::new(unix_now()),
             in_front: AtomicBool::new(true),
+            pending_card: std::sync::Mutex::new(None),
+            fresh_account: AtomicBool::new(false),
         });
         if !shared.guard_path().exists() {
             let _ = shared.write_decoy_guard();
@@ -616,6 +632,7 @@ impl Shared {
             for entry in dir.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if let Some(id) = name.strip_suffix(".bin")
+                    && !node.engine.is_view_once_file(id)
                     && let Some(data) = self.load_file(node, id)
                 {
                     files.insert(id.to_owned(), pippop_core::util::b64_encode(&data));
@@ -783,6 +800,17 @@ impl Shared {
         outcome.events
     }
 
+    /// A pippop:// link opened the app: keep the card until the window asks
+    /// for it (after unlocking), and tell the window if it is open.
+    pub fn offer_link(&self, url: &str) {
+        if let Some(card) = crate::commands::card_from_link(url) {
+            *self.pending_card.lock().unwrap() = Some(card);
+            if !self.is_screen_locked() {
+                let _ = self.app.emit("pippop://add-card", ());
+            }
+        }
+    }
+
     pub fn emit_events(&self, events: &[Event]) {
         // Nothing reaches the window while the screen is locked; it reloads
         // everything after unlocking.
@@ -940,7 +968,8 @@ impl Shared {
         let mut out = Vec::new();
         for e in events {
             match e {
-                Event::Message(m) if m.from.is_some() => {
+                // Archived and muted conversations never notify.
+                Event::Message(m) if m.from.is_some() && !node.engine.is_quiet(&m.conversation) => {
                     let title = if mode == "sender" && !self.is_screen_locked() {
                         let list = titles.get_or_insert_with(|| node.engine.conversations());
                         list.iter()

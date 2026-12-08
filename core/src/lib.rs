@@ -24,6 +24,7 @@ pub mod mesh;
 pub mod protocol;
 pub mod util;
 pub mod vault;
+pub mod voice;
 
 pub use engine::{
     ContactStatus, Conversation, ConversationSummary, Engine, Event, MessageContent, MessageStatus,

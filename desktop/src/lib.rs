@@ -75,13 +75,33 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init());
     // iPhone: Core Location through Tauri's plugin (see location.rs).
     #[cfg(mobile)]
-    let builder = builder.plugin(tauri_plugin_geolocation::init());
+    let builder = builder
+        .plugin(tauri_plugin_geolocation::init())
+        // "Add contact → Scan QR code" (the page drives it).
+        .plugin(tauri_plugin_barcode_scanner::init())
+        // pippop://add/… links: a contact's QR code read with the Camera app.
+        .plugin(tauri_plugin_deep_link::init());
     builder
         .setup(|app| {
             let dir = data_dir(app);
             std::fs::create_dir_all(&dir)?;
             let shared = Shared::new(app.handle().clone(), dir);
             app.manage(shared.clone());
+            #[cfg(mobile)]
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let links = shared.clone();
+                app.deep_link().on_open_url(move |event| {
+                    for url in event.urls() {
+                        links.offer_link(url.as_str());
+                    }
+                });
+                if let Ok(Some(urls)) = app.deep_link().get_current() {
+                    for url in urls {
+                        shared.offer_link(url.as_str());
+                    }
+                }
+            }
             tauri::async_runtime::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -172,6 +192,13 @@ pub fn run() {
             commands::set_theme,
             commands::set_receipts,
             commands::set_lang,
+            commands::send_picked,
+            commands::open_view_once,
+            commands::send_voice,
+            commands::set_voice_mask,
+            commands::conversation_action,
+            commands::take_pending_card,
+            commands::allow_capture,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PipPop");

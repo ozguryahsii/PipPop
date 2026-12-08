@@ -777,3 +777,130 @@ fn verified_mark_is_kept() {
     let back = Engine::import_state(&alice.export_state()).unwrap();
     assert!(is_verified(&back));
 }
+
+#[test]
+fn view_once_photo_is_opened_once_and_the_sender_learns_it() {
+    let (mut a, mut b, at, bt) = friends();
+    let conv_b = Conversation::Direct(bt.clone());
+    let (sent, packets) = a
+        .send_view_once(&conv_b, b"jpeg bytes", "image/jpeg", T0)
+        .unwrap();
+    assert!(matches!(
+        sent.content,
+        MessageContent::Attachment {
+            view_once: true,
+            opened: false,
+            thumbnail: None,
+            ..
+        }
+    ));
+    // No captions or previews travel with it, and it expires within two weeks.
+    assert!(sent.expires_at.unwrap() <= T0 + 14 * 24 * 3600);
+    assert!(
+        a.send_view_once(&conv_b, b"x", "application/pdf", T0)
+            .is_err()
+    );
+
+    let (events, _) = deliver(&mut b, &packets, T0 + 1);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::AttachmentComplete { .. }))
+    );
+    let conv_a = Conversation::Direct(at.clone());
+    let id = b.messages(&conv_a).last().unwrap().id.clone();
+    let (att, viewed) = b.open_view_once(&conv_a, &id, T0 + 2).unwrap();
+    assert!(!att.is_empty());
+    assert!(matches!(
+        b.messages(&conv_a).last().unwrap().content,
+        MessageContent::Attachment { opened: true, .. }
+    ));
+    // Only once.
+    assert!(b.open_view_once(&conv_a, &id, T0 + 3).is_err());
+    // The sender cannot open its own.
+    assert!(a.open_view_once(&conv_b, &sent.id, T0 + 3).is_err());
+
+    let (events, _) = deliver(&mut a, &viewed, T0 + 4);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Viewed { ids, .. } if ids == &vec![sent.id.clone()]))
+    );
+    assert!(matches!(
+        a.messages(&conv_b)
+            .iter()
+            .find(|m| m.id == sent.id)
+            .unwrap()
+            .content,
+        MessageContent::Attachment { opened: true, .. }
+    ));
+
+    // A view-once photo in a group.
+    let (g, packets) = a
+        .create_group("G", std::slice::from_ref(&bt), T0 + 5)
+        .unwrap();
+    deliver(&mut b, &packets, T0 + 5);
+    let conv_g = Conversation::Group(g.id.clone());
+    let (_, packets) = a
+        .send_view_once(&conv_g, b"pic", "image/jpeg", T0 + 6)
+        .unwrap();
+    deliver(&mut b, &packets, T0 + 6);
+    let m = b
+        .messages(&conv_g)
+        .iter()
+        .find(|m| m.from.is_some())
+        .unwrap()
+        .clone();
+    assert!(matches!(
+        m.content,
+        MessageContent::Attachment {
+            view_once: true,
+            ..
+        }
+    ));
+    assert!(b.open_view_once(&conv_g, &m.id, T0 + 7).is_ok());
+}
+
+#[test]
+fn archive_mute_and_unread_survive_a_restart() {
+    let (mut a, mut b, at, bt) = friends();
+    let conv = Conversation::Direct(at.clone());
+    let summary = |e: &Engine| {
+        e.conversations()
+            .into_iter()
+            .find(|s| s.conversation == conv)
+            .unwrap()
+    };
+    let (_, p) = a.send_text(&bt, "bir", T0 + 10).unwrap();
+    deliver(&mut b, &p, T0 + 10);
+    let (_, p) = a.send_text(&bt, "iki", T0 + 11).unwrap();
+    deliver(&mut b, &p, T0 + 11);
+    assert_eq!(summary(&b).unread, 2);
+    b.mark_read(&conv, T0 + 12);
+    assert_eq!(summary(&b).unread, 0);
+    b.mark_unread(&conv);
+    assert_eq!(summary(&b).unread, 1);
+    // Writing back counts as reading.
+    b.send_text(&at, "tamam", T0 + 13).unwrap();
+    assert_eq!(summary(&b).unread, 0);
+
+    assert!(!b.is_quiet(&conv));
+    b.set_archived(&conv, true);
+    assert!(b.is_quiet(&conv) && summary(&b).archived);
+    // New messages arrive but stay archived.
+    let (_, p) = a.send_text(&bt, "üç", T0 + 14).unwrap();
+    deliver(&mut b, &p, T0 + 14);
+    let s = summary(&b);
+    assert!(s.archived && s.unread == 1);
+    b.set_archived(&conv, false);
+    b.set_muted(&conv, true);
+    assert!(b.is_quiet(&conv));
+
+    let b2 = Engine::import_state(&b.export_state()).unwrap();
+    let s = b2
+        .conversations()
+        .into_iter()
+        .find(|s| s.conversation == conv)
+        .unwrap();
+    assert!(s.muted && !s.archived && s.unread == 1);
+}

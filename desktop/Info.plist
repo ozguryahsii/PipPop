@@ -8,5 +8,8 @@
 	<string>Konumunu yalnızca "Konum gönder"e bastığında, o sohbete göndermek için kullanır. / Used only when you press "Send location", to send it to that chat.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Konumunu yalnızca "Konum gönder"e bastığında, o sohbete göndermek için kullanır. / Used only when you press "Send location", to send it to that chat.</string>
+	<!-- Asked the first time a voice message is recorded. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Sesli mesaj kaydetmek için; kayıt yalnızca kayıt düğmesine bastığında başlar. / To record voice messages; recording starts only when you press the record button.</string>
 </dict>
 </plist>

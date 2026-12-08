@@ -120,6 +120,13 @@ pub enum MessageContent {
         caption: String,
         thumbnail: Option<Vec<u8>>,
         complete: bool,
+        /// A photo that may be looked at once: no preview, no saving.
+        #[serde(default)]
+        view_once: bool,
+        /// The view-once photo was opened (and its file deleted). On the
+        /// sender's side: the recipient opened it.
+        #[serde(default)]
+        opened: bool,
     },
     /// "The disappearing-message timer was set to `secs` (0 = off)."
     TimerChanged {
@@ -157,6 +164,30 @@ pub struct ConversationSummary {
     pub title: String,
     pub last: Option<StoredMessage>,
     pub timer: u32,
+    /// Moved out of the list (Settings → Privacy → Archived chats). New
+    /// messages keep arriving but never notify.
+    pub archived: bool,
+    /// No notifications for this conversation.
+    pub muted: bool,
+    /// Messages from others since the conversation was last opened; at
+    /// least 1 when marked unread by hand.
+    pub unread: u32,
+}
+
+/// What the user chose for one conversation. Kept in the encrypted vault:
+/// it says who they talk to.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct ConvMeta {
+    #[serde(default)]
+    archived: bool,
+    #[serde(default)]
+    muted: bool,
+    /// "Mark as unread".
+    #[serde(default)]
+    marked_unread: bool,
+    /// Messages received after this (unix seconds) count as unread.
+    #[serde(default)]
+    read_at: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -194,6 +225,11 @@ pub enum Event {
         message_id: String,
         received: u32,
         total: u32,
+    },
+    /// The recipient opened our view-once photos.
+    Viewed {
+        conversation: Conversation,
+        ids: Vec<String>,
     },
     AttachmentComplete {
         conversation: Conversation,
@@ -387,6 +423,8 @@ pub struct Engine {
     messages: BTreeMap<String, Vec<StoredMessage>>,
     /// Disappearing-message timer per conversation key, in seconds.
     timers: BTreeMap<String, u32>,
+    /// Archived / muted / read state per conversation key.
+    meta: BTreeMap<String, ConvMeta>,
     assemblies: HashMap<AttachmentId, AssemblyEntry>,
     orphan_chunks: Vec<EncryptedChunk>,
     pending: Vec<Pending>,
@@ -447,6 +485,7 @@ impl Engine {
             groups: BTreeMap::new(),
             messages: BTreeMap::new(),
             timers: BTreeMap::new(),
+            meta: BTreeMap::new(),
             assemblies: HashMap::new(),
             orphan_chunks: Vec::new(),
             pending: Vec::new(),
@@ -575,6 +614,7 @@ impl Engine {
         self.by_identity_key.remove(&c.card.identity_key);
         self.outbox.retain(|o| &o.to != token);
         let conversation = Conversation::Direct(token.clone());
+        self.meta.remove(&conversation.key());
         let removed: Vec<RemovedMessage> = self
             .messages
             .remove(&conversation.key())
@@ -819,6 +859,10 @@ impl Engine {
     }
 
     fn push_message(&mut self, m: StoredMessage) {
+        if m.from.is_none() {
+            // Writing in a conversation means having read it.
+            self.mark_read(&m.conversation, m.received_at);
+        }
         self.messages
             .entry(m.conversation.key())
             .or_default()
@@ -878,6 +922,46 @@ impl Engine {
         thumbnail: Option<Vec<u8>>,
         now: u64,
     ) -> Result<(StoredMessage, Vec<Packet>)> {
+        self.send_file(
+            conversation,
+            data,
+            mime,
+            name,
+            caption,
+            thumbnail,
+            false,
+            now,
+        )
+    }
+
+    /// Send a photo that the recipient may look at once. There is no
+    /// caption and no preview; our own copy is not kept (the app does not
+    /// store the file), so we cannot open it either.
+    pub fn send_view_once(
+        &mut self,
+        conversation: &Conversation,
+        data: &[u8],
+        mime: &str,
+        now: u64,
+    ) -> Result<(StoredMessage, Vec<Packet>)> {
+        if !mime.starts_with("image/") {
+            return Err(Error::Image);
+        }
+        self.send_file(conversation, data, mime, "photo.jpg", "", None, true, now)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_file(
+        &mut self,
+        conversation: &Conversation,
+        data: &[u8],
+        mime: &str,
+        name: &str,
+        caption: &str,
+        thumbnail: Option<Vec<u8>>,
+        view_once: bool,
+        now: u64,
+    ) -> Result<(StoredMessage, Vec<Packet>)> {
         let caption = if caption.is_empty() {
             String::new()
         } else {
@@ -900,12 +984,23 @@ impl Engine {
                 caption: caption.clone(),
                 thumbnail: manifest.thumbnail.clone(),
                 complete: true,
+                view_once,
+                opened: false,
             },
             status: MessageStatus::Sent,
-            expires_at: expiry(now, timer),
+            expires_at: expiry_once(now, timer, view_once),
         };
         let packets = self.tracked(&hex(&id), |e| {
-            e.attachment_packets(conversation, id, now, manifest, chunks, caption, timer)
+            e.attachment_packets(
+                conversation,
+                id,
+                now,
+                manifest,
+                chunks,
+                caption,
+                timer,
+                view_once,
+            )
         })?;
         self.push_message(msg.clone());
         Ok((msg, packets))
@@ -921,21 +1016,28 @@ impl Engine {
         chunks: Vec<EncryptedChunk>,
         caption: String,
         timer: u32,
+        view_once: bool,
     ) -> Result<Vec<Packet>> {
         let mut packets = Vec::new();
         match conversation {
             Conversation::Direct(token) => {
-                packets.push(self.direct_packet(
-                    token,
+                let body = if view_once {
+                    DirectBody::AttachmentOnce {
+                        id,
+                        sent_at: now,
+                        manifest,
+                        timer,
+                    }
+                } else {
                     DirectBody::Attachment {
                         id,
                         sent_at: now,
                         manifest,
                         caption,
                         timer,
-                    },
-                    now,
-                )?);
+                    }
+                };
+                packets.push(self.direct_packet(token, body, now)?);
                 let card = self.contacts[token].card.clone();
                 for c in chunks {
                     packets.push(self.seal_to(&card, &Inner::Chunk(c), now)?);
@@ -943,17 +1045,23 @@ impl Engine {
             }
             Conversation::Group(gid) => {
                 let gid = from_hex::<16>(gid)?;
-                packets.extend(self.group_packets(
-                    &gid,
+                let body = if view_once {
+                    GroupBody::AttachmentOnce {
+                        id,
+                        sent_at: now,
+                        manifest,
+                        timer,
+                    }
+                } else {
                     GroupBody::Attachment {
                         id,
                         sent_at: now,
                         manifest,
                         caption,
                         timer,
-                    },
-                    now,
-                )?);
+                    }
+                };
+                packets.extend(self.group_packets(&gid, body, now)?);
                 let recipients = self.group_recipients(&gid)?;
                 for c in chunks {
                     let inner = Inner::Chunk(c);
@@ -1129,6 +1237,7 @@ impl Engine {
             )?);
         }
         self.groups.remove(&gid);
+        self.meta.remove(&Conversation::Group(hex(&gid)).key());
         Ok(packets)
     }
 
@@ -1342,6 +1451,55 @@ impl Engine {
         removed
     }
 
+    /// Open a received view-once photo. It counts as opened from this
+    /// moment on (the caller reads the file once and then deletes it); in a
+    /// one-to-one chat the sender is told. Returns the attachment id.
+    pub fn open_view_once(
+        &mut self,
+        conversation: &Conversation,
+        id: &str,
+        now: u64,
+    ) -> Result<(String, Vec<Packet>)> {
+        let m = self
+            .messages
+            .get_mut(&conversation.key())
+            .and_then(|l| l.iter_mut().find(|m| m.id == id))
+            .ok_or(Error::Malformed)?;
+        let MessageContent::Attachment {
+            attachment_id,
+            view_once: true,
+            opened,
+            complete: true,
+            thumbnail,
+            ..
+        } = &mut m.content
+        else {
+            return Err(Error::Malformed);
+        };
+        if *opened || m.from.is_none() {
+            return Err(Error::Malformed);
+        }
+        *opened = true;
+        *thumbnail = None;
+        let attachment_id = attachment_id.clone();
+        let mut packets = Vec::new();
+        if let Conversation::Direct(token) = conversation
+            && let Ok(mid) = from_hex::<16>(id)
+            && let Ok(p) = self.direct_packet(token, DirectBody::Viewed { ids: vec![mid] }, now)
+        {
+            packets.push(p);
+        }
+        Ok((attachment_id, packets))
+    }
+
+    /// True when the file belongs to a view-once photo: it is never shown
+    /// as a normal picture, saved or put into a backup.
+    pub fn is_view_once_file(&self, attachment_id: &str) -> bool {
+        self.messages.values().flatten().any(|m| {
+            matches!(&m.content, MessageContent::Attachment { attachment_id: a, view_once: true, .. } if a == attachment_id)
+        })
+    }
+
     /// Delete one message from this device.
     pub fn delete_message(
         &mut self,
@@ -1429,6 +1587,7 @@ impl Engine {
             if c.status == ContactStatus::GroupOnly && last.is_none() {
                 continue;
             }
+            let (archived, muted, unread) = self.meta_summary(&conversation);
             out.push(ConversationSummary {
                 title: if c.nickname.is_empty() {
                     t.to_string()
@@ -1438,19 +1597,87 @@ impl Engine {
                 timer: self.timer(&conversation),
                 last,
                 conversation,
+                archived,
+                muted,
+                unread,
             });
         }
         for g in self.groups.values() {
             let conversation = Conversation::Group(hex(&g.state.id));
+            let (archived, muted, unread) = self.meta_summary(&conversation);
             out.push(ConversationSummary {
                 title: g.state.name.clone(),
                 timer: self.timer(&conversation),
                 last: self.messages(&conversation).last().cloned(),
                 conversation,
+                archived,
+                muted,
+                unread,
             });
         }
         out.sort_by_key(|c| std::cmp::Reverse(c.last.as_ref().map(|m| m.received_at).unwrap_or(0)));
         out
+    }
+
+    fn meta_summary(&self, conversation: &Conversation) -> (bool, bool, u32) {
+        let m = self
+            .meta
+            .get(&conversation.key())
+            .cloned()
+            .unwrap_or_default();
+        let new = self
+            .messages(conversation)
+            .iter()
+            .filter(|x| {
+                x.from.is_some()
+                    && x.received_at > m.read_at
+                    && !matches!(x.content, MessageContent::TimerChanged { .. })
+            })
+            .count() as u32;
+        let unread = if m.marked_unread { new.max(1) } else { new };
+        (m.archived, m.muted, unread)
+    }
+
+    fn meta_mut(&mut self, conversation: &Conversation) -> &mut ConvMeta {
+        self.meta.entry(conversation.key()).or_default()
+    }
+
+    /// Archive or bring back a conversation.
+    pub fn set_archived(&mut self, conversation: &Conversation, on: bool) {
+        self.meta_mut(conversation).archived = on;
+        self.tidy_meta(conversation);
+    }
+
+    /// Turn notifications for a conversation off or on.
+    pub fn set_muted(&mut self, conversation: &Conversation, on: bool) {
+        self.meta_mut(conversation).muted = on;
+        self.tidy_meta(conversation);
+    }
+
+    /// "Mark as unread".
+    pub fn mark_unread(&mut self, conversation: &Conversation) {
+        self.meta_mut(conversation).marked_unread = true;
+    }
+
+    /// The conversation was opened (or we wrote in it): everything up to
+    /// `now` counts as read.
+    pub fn mark_read(&mut self, conversation: &Conversation, now: u64) {
+        let m = self.meta_mut(conversation);
+        m.marked_unread = false;
+        m.read_at = m.read_at.max(now);
+    }
+
+    /// No notifications for this conversation: archived or muted.
+    pub fn is_quiet(&self, conversation: &Conversation) -> bool {
+        self.meta
+            .get(&conversation.key())
+            .is_some_and(|m| m.archived || m.muted)
+    }
+
+    fn tidy_meta(&mut self, conversation: &Conversation) {
+        if self.meta.get(&conversation.key()) == Some(&ConvMeta::default()) {
+            self.meta.remove(&conversation.key());
+        }
     }
 
     // ────────────────────────────── receiving ──────────────────────────────
@@ -1768,10 +1995,62 @@ impl Engine {
                     manifest,
                     caption,
                     timer,
+                    false,
                     now,
                     out,
                 );
                 self.send_receipt(&token, id, now, out);
+            }
+            DirectBody::AttachmentOnce {
+                id,
+                sent_at,
+                manifest,
+                timer,
+            } => {
+                if self.has_message(&conversation, &hex(&id)) || self.stranger_quota_used(&token) {
+                    return Handled::Done;
+                }
+                self.mark_direct_request(&token, out);
+                self.receive_attachment(
+                    conversation,
+                    Some(token.clone()),
+                    id,
+                    sent_at,
+                    manifest,
+                    String::new(),
+                    timer,
+                    true,
+                    now,
+                    out,
+                );
+                self.send_receipt(&token, id, now, out);
+            }
+            DirectBody::Viewed { ids } => {
+                let ids: HashSet<String> = ids.iter().take(256).map(|i| hex(i)).collect();
+                let mut opened_now = Vec::new();
+                if let Some(list) = self.messages.get_mut(&conversation.key()) {
+                    for m in list
+                        .iter_mut()
+                        .filter(|m| m.from.is_none() && ids.contains(&m.id))
+                    {
+                        if let MessageContent::Attachment {
+                            view_once: true,
+                            opened,
+                            ..
+                        } = &mut m.content
+                            && !*opened
+                        {
+                            *opened = true;
+                            opened_now.push(m.id.clone());
+                        }
+                    }
+                }
+                if !opened_now.is_empty() {
+                    out.events.push(Event::Viewed {
+                        conversation,
+                        ids: opened_now,
+                    });
+                }
             }
             DirectBody::SetTimer { id, secs } => {
                 if !self.has_message(&conversation, &hex(&id)) && !self.stranger_quota_used(&token)
@@ -2127,6 +2406,29 @@ impl Engine {
                         manifest,
                         caption,
                         timer,
+                        false,
+                        now,
+                        out,
+                    );
+                    self.group_receipt(&token, id, now, out);
+                }
+            }
+            GroupBody::AttachmentOnce {
+                id,
+                sent_at,
+                manifest,
+                timer,
+            } => {
+                if !self.has_message(&conversation, &hex(&id)) {
+                    self.receive_attachment(
+                        conversation,
+                        Some(token.clone()),
+                        id,
+                        sent_at,
+                        manifest,
+                        String::new(),
+                        timer,
+                        true,
                         now,
                         out,
                     );
@@ -2153,9 +2455,13 @@ impl Engine {
         manifest: AttachmentManifest,
         caption: String,
         timer: u32,
+        view_once: bool,
         now: u64,
         out: &mut Outcome,
     ) {
+        if view_once && !manifest.mime.starts_with("image/") {
+            return;
+        }
         let Ok(assembler) = Assembler::new(manifest.clone()) else {
             return;
         };
@@ -2180,12 +2486,23 @@ impl Engine {
                 mime: manifest.mime.clone(),
                 name: manifest.name.clone(),
                 size: manifest.size,
-                caption: caption.chars().take(MAX_TEXT_CHARS).collect(),
-                thumbnail: manifest.thumbnail.clone(),
+                caption: if view_once {
+                    String::new()
+                } else {
+                    caption.chars().take(MAX_TEXT_CHARS).collect()
+                },
+                // A view-once photo shows no preview, whatever was sent.
+                thumbnail: if view_once {
+                    None
+                } else {
+                    manifest.thumbnail.clone()
+                },
                 complete: false,
+                view_once,
+                opened: false,
             },
             status: MessageStatus::Received,
-            expires_at: expiry(now, timer),
+            expires_at: expiry_once(now, timer, view_once),
         };
         self.push_message(msg.clone());
         out.events.push(Event::Message(msg));
@@ -2298,6 +2615,7 @@ impl Engine {
                 .collect(),
             messages: self.messages.clone(),
             timers: self.timers.clone(),
+            meta: self.meta.clone(),
             assemblies: self
                 .assemblies
                 .values()
@@ -2371,6 +2689,7 @@ impl Engine {
         }
         engine.messages = state.messages;
         engine.timers = state.timers;
+        engine.meta = state.meta;
         engine.outbox = state.outbox;
         for a in state.assemblies {
             engine.assemblies.insert(
@@ -2412,6 +2731,22 @@ fn expiry(now: u64, timer: u32) -> Option<u64> {
     (timer > 0).then(|| now + timer.min(MAX_TIMER_SECS) as u64)
 }
 
+/// View-once photos that nobody opens disappear after two weeks anyway.
+const VIEW_ONCE_TTL_SECS: u32 = 14 * 24 * 3600;
+
+fn expiry_once(now: u64, timer: u32, view_once: bool) -> Option<u64> {
+    if view_once {
+        let t = if timer == 0 {
+            VIEW_ONCE_TTL_SECS
+        } else {
+            timer.min(VIEW_ONCE_TTL_SECS)
+        };
+        expiry(now, t)
+    } else {
+        expiry(now, timer)
+    }
+}
+
 fn removed_of(m: &StoredMessage) -> RemovedMessage {
     RemovedMessage {
         conversation: m.conversation.clone(),
@@ -2440,6 +2775,8 @@ struct EngineState {
     messages: BTreeMap<String, Vec<StoredMessage>>,
     #[serde(default)]
     timers: BTreeMap<String, u32>,
+    #[serde(default)]
+    meta: BTreeMap<String, ConvMeta>,
     assemblies: Vec<AssemblyStore>,
     orphan_chunks: Vec<EncryptedChunk>,
     pending: Vec<Pending>,

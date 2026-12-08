@@ -16,6 +16,24 @@
 	<!-- Asked once, the first time "Send location" is used. -->
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Konumunu yalnızca "Konum gönder"e bastığında, o sohbete göndermek için kullanır. / Used only when you press "Send location", to send it to that chat.</string>
+	<!-- Asked the first time a photo is taken or a QR code is scanned in PipPop. -->
+	<key>NSCameraUsageDescription</key>
+	<string>Fotoğraf çekip göndermek ve kişi eklerken QR kodu okutmak için. / To take photos to send and to scan contact QR codes.</string>
+	<!-- Asked the first time a voice message is recorded. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Sesli mesaj kaydetmek için; kayıt yalnızca kayıt düğmesine bastığında başlar. / To record voice messages; recording starts only when you press the record button.</string>
+	<!-- pippop:// links: a contact's QR code read with the Camera app opens PipPop. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>app.pippop.messenger</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>pippop</string>
+			</array>
+		</dict>
+	</array>
 	<key>UIRequiresFullScreen</key>
 	<true/>
 </dict>
