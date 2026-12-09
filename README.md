@@ -43,13 +43,13 @@ Kendi hesapladığın değer bununla birebir aynı olmalı, değilse kurma.
 
 ```bash
 # macOS (Terminal)
-shasum -a 256 PipPop_0.7.0_universal.dmg
+shasum -a 256 PipPop_0.7.1_universal.dmg
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash .\PipPop_0.7.0_x64_en-US.msi -Algorithm SHA256
-# ya da Komut İstemi: certutil -hashfile PipPop_0.7.0_x64_en-US.msi SHA256
+Get-FileHash .\PipPop_0.7.1_x64_en-US.msi -Algorithm SHA256
+# ya da Komut İstemi: certutil -hashfile PipPop_0.7.1_x64_en-US.msi SHA256
 ```
 
 ### iPhone (.ipa, deneme)
@@ -191,15 +191,17 @@ kurtarma kelimelerin varsa geri dönebilirsin.
   iPhone'da bunun için resmî bir ayar yok; PipPop, WhatsApp ve Instagram'ın
   tek gösterimlik medyada kullandığı yolu kullanır (iOS'un ekran görüntüsünde
   boş bıraktığı parola alanı katmanı). Apple bunu belgelemediği için uygulama
-  dokunmaların hâlâ çalıştığını denetler; çalışmazsa o iPhone'da engeli
-  sessizce kapatır (yoksa uygulama kullanılamaz olurdu). Ekran kaydı, AirPlay
+  dokunmaların hâlâ çalıştığını denetler; art arda üç açılışta hiç dokunma
+  gelmezse o iPhone'da engeli kapatır (yoksa uygulama kullanılamaz olurdu) ve
+  Ayarlar → Gizlilik'te bunu yazar. Ekran kaydı, AirPlay
   ya da yansıtma sırasında içerik ayrıca gizlenir. 0.7.0'dan beri bu engelin
   **kapatma düğmesi yoktur**. Tek istisna: hesap açılınca kurtarma
   kelimelerinin ilk gösterildiği ekranda ekran görüntüsü alınabilir (ekranda
   uyarı var; fotoğraflar buluta yedekleniyorsa ekran görüntüsü de gider).
 - **Arka planda gizle:** Başka pencereye geçince ya da uygulamadan çıkınca
-  içerik bulanıklaşır; uygulama değiştiricideki önizlemede de okunmaz. Her
-  zaman açıktır, düğmesi yoktur.
+  içerik bulanıklaşır; uygulama değiştiricideki önizlemede de okunmaz
+  (iPhone'da bulanıklığı 0.7.1'den beri sistemin kendisi koyar). Her zaman
+  açıktır, düğmesi yoktur.
 
 ### Bildirimler
 
@@ -417,11 +419,12 @@ Ayrıntılı tehdit modeli: [SECURITY.md](SECURITY.md).
 
 Her sürüm git'te `vX.Y.Z` etiketiyle işaretlenir (`git tag`). Kurulum
 dosyalarının ve indirilen paketlerin adında sürüm yazar
-(ör. `PipPop-0.7.0-windows-msi` → `PipPop_0.7.0_x64_en-US.msi`). Uygulama
+(ör. `PipPop-0.7.1-windows-msi` → `PipPop_0.7.1_x64_en-US.msi`). Uygulama
 içinde sürüm, kilit ekranının altında ve Ayarlar → Hakkında'da görünür.
 
 | Sürüm | Öne çıkanlar |
 |---|---|
+| 0.7.1 | iPhone düzeltmeleri: ekran görüntüsü engeli gerçekten açık (0.6'dan kalan "kapalı" ayarı siliniyor), uygulama değiştiricide sistemin bulanıklığı, QR okurken "Vazgeç" düğmesi, basılı tutunca menü yazısı seçilmiyor |
 | 0.7.0 | Sohbet menüsü (arşiv, sessize al, okunmadı, sil), tek gösterimlik fotoğraf, sesli mesaj ve robot sesi, galeri/kamera, uygulama içi QR okuma ve `pippop://` bağlantısı, ekran görüntüsü engeli ve bulanıklaştırma her zaman açık, klavye düzeltmeleri (telefonda Enter alt satır) |
 | 0.6.0 | Bildirimler (mesaj içeriği gösterilmez), konum gönderme, iPhone sürümü (deneme; ekran görüntüsü engeli, TestFlight) |
 | 0.5.1 | Güvenlik güncellemesi: serde_json 1.0.157 (RUSTSEC-2026-0649, -0650); bilinen açık varsa kurulum dosyası üretilmez |

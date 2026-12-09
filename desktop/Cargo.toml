@@ -1,6 +1,6 @@
 [package]
 name = "pippop-desktop"
-version = "0.7.0"
+version = "0.7.1"
 description = "PipPop – Secure Messenger (desktop)"
 edition.workspace = true
 license.workspace = true

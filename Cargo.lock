@@ -4575,7 +4575,7 @@ dependencies = [
 
 [[package]]
 name = "pippop-desktop"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "arti-client",
  "base64 0.22.1",
