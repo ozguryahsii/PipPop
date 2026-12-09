@@ -167,3 +167,108 @@ fn secure_layer(field_layer: &AnyObject) -> Option<&AnyObject> {
         first
     }
 }
+
+// ───────────────────────── app switcher cover ─────────────────────────
+//
+// iOS takes the picture shown in the app switcher right after the app
+// stops being active, before the page has a chance to blur itself. So the
+// app lays a native blur over its windows at that moment, and takes it
+// away again when the app is active.
+
+/// Marks our cover view, so it can be found and taken away again.
+const COVER_TAG: isize = 0x5050_4f50;
+
+/// Puts the blur over every window of the app, or takes it away. Must run
+/// on the main thread (window events do).
+pub fn cover(on: bool) {
+    // SAFETY: UIKit calls on the main thread, on live objects.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(UIApplication), sharedApplication];
+        let Some(app) = app.as_ref() else {
+            return;
+        };
+        #[allow(deprecated)]
+        let windows: *mut AnyObject = msg_send![app, windows];
+        let Some(windows) = windows.as_ref() else {
+            return;
+        };
+        let count: usize = msg_send![windows, count];
+        for i in 0..count {
+            let window: *mut AnyObject = msg_send![windows, objectAtIndex: i];
+            let Some(window) = window.as_ref() else {
+                continue;
+            };
+            let old: *mut AnyObject = msg_send![window, viewWithTag: COVER_TAG];
+            if let Some(old) = old.as_ref() {
+                if on {
+                    continue;
+                }
+                let _: () = msg_send![old, removeFromSuperview];
+            }
+            if !on {
+                continue;
+            }
+            // UIBlurEffectStyleSystemThickMaterial: text under it cannot be read.
+            let effect: *mut AnyObject = msg_send![class!(UIBlurEffect), effectWithStyle: 9isize];
+            let view: Retained<AnyObject> = msg_send![class!(UIVisualEffectView), new];
+            let view = &*view;
+            let _: () = msg_send![view, setEffect: effect];
+            let bounds: CGRect = msg_send![window, bounds];
+            let _: () = msg_send![view, setFrame: bounds];
+            // Flexible width and height: follows rotation.
+            let _: () = msg_send![view, setAutoresizingMask: 18usize];
+            let _: () = msg_send![view, setTag: COVER_TAG];
+            let _: () = msg_send![window, addSubview: view];
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGPoint {
+    x: f64,
+    y: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGSize {
+    width: f64,
+    height: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGRect {
+    origin: CGPoint,
+    size: CGSize,
+}
+
+// SAFETY: the layouts match CoreGraphics' CGPoint/CGSize/CGRect (64-bit).
+unsafe impl objc2::Encode for CGPoint {
+    const ENCODING: objc2::Encoding = objc2::Encoding::Struct(
+        "CGPoint",
+        &[
+            <f64 as objc2::Encode>::ENCODING,
+            <f64 as objc2::Encode>::ENCODING,
+        ],
+    );
+}
+unsafe impl objc2::Encode for CGSize {
+    const ENCODING: objc2::Encoding = objc2::Encoding::Struct(
+        "CGSize",
+        &[
+            <f64 as objc2::Encode>::ENCODING,
+            <f64 as objc2::Encode>::ENCODING,
+        ],
+    );
+}
+unsafe impl objc2::Encode for CGRect {
+    const ENCODING: objc2::Encoding = objc2::Encoding::Struct(
+        "CGRect",
+        &[
+            <CGPoint as objc2::Encode>::ENCODING,
+            <CGSize as objc2::Encode>::ENCODING,
+        ],
+    );
+}

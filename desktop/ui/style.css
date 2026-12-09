@@ -176,7 +176,7 @@ li.active .av .dot { border-color: var(--tint); }
 .once-count { font-variant-numeric: tabular-nums; }
 .once-close { background: #222; color: #fff; border-color: #444; }
 /* conversation list extras */
-#conv-list li, .archived li { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+#conv-list li, .archived li, button, .sheet, #modal h2 { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .conv-side { display: grid; justify-items: end; gap: 3px; align-self: start; }
 .unread { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: var(--accent-text); font-size: 11px; font-weight: 600; display: grid; place-items: center; }
 li.has-unread .preview { color: var(--text); }

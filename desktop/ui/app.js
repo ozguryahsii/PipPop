@@ -42,31 +42,34 @@ if (IOS) {
 
 // iPhone screenshot guard (see desktop/src/ios_privacy.rs). Always on;
 // there is no switch. Apple does not document the trick it uses, so it must
-// prove that taps still arrive: if a session with the guard on ends without
-// a single tap, the next start quietly leaves it off on this iPhone, rather
-// than leave an app that cannot be used.
+// prove that taps still arrive: each start with the guard on counts as a
+// miss until the first tap, and only after three starts in a row without a
+// tap does this iPhone leave the guard off (an app that cannot be tapped
+// would be useless). Typing alone does not count: the keyboard is not part
+// of the page.
+const SHOT_MISSES = "shotGuardMisses";
 const shotGuard = {
-  on: () => IOS && localStorage.getItem("shotGuard") !== "off",
-  async apply(on) {
-    const ok = await invoke("set_screen_guard", { on }).catch(() => false);
-    if (on && ok) {
-      localStorage.setItem("shotGuardPending", "1");
+  on: () => IOS && Number(localStorage.getItem(SHOT_MISSES) || 0) < 3,
+  failed: () => IOS && !shotGuard.on(),
+  // `start`: the first switch-on of this start, the one that is counted.
+  async apply(on, start) {
+    if (on && start) {
+      localStorage.setItem(SHOT_MISSES, String(Number(localStorage.getItem(SHOT_MISSES) || 0) + 1));
       const tapped = () => {
-        localStorage.removeItem("shotGuardPending");
+        localStorage.setItem(SHOT_MISSES, "0");
         for (const ev of ["touchstart", "pointerdown"]) document.removeEventListener(ev, tapped, true);
       };
       for (const ev of ["touchstart", "pointerdown"]) document.addEventListener(ev, tapped, true);
     }
-    return ok;
+    return invoke("set_screen_guard", { on }).catch(() => false);
   },
 };
 if (IOS) {
-  if (localStorage.getItem("shotGuardPending") === "1") {
-    // The last start with the guard on never saw a tap: leave it off.
-    localStorage.removeItem("shotGuardPending");
-    localStorage.setItem("shotGuard", "off");
-  }
-  window.addEventListener("load", () => setTimeout(() => { if (shotGuard.on()) shotGuard.apply(true); }, 300));
+  // 0.6 kept a switch here, and 0.7.0 still obeyed an "off" it had left
+  // behind: forget it, the guard is no longer optional.
+  localStorage.removeItem("shotGuard");
+  localStorage.removeItem("shotGuardPending");
+  window.addEventListener("load", () => setTimeout(() => { if (shotGuard.on()) shotGuard.apply(true, true); }, 300));
 }
 
 // iOS tells the app when the screen is recorded or mirrored: the content
@@ -83,6 +86,7 @@ const same = (a, b) => a && b && key(a) === key(b);
 
 function el(tag, opts = {}, ...children) {
   const e = document.createElement(tag);
+  if (opts.id) e.id = opts.id;
   if (opts.cls) e.className = opts.cls;
   if (opts.text !== undefined) e.textContent = opts.text;
   if (opts.title) e.title = opts.title;
@@ -597,6 +601,9 @@ function onPress(node, onClick, onMenu) {
     timer = setTimeout(() => {
       fired = true;
       timer = null;
+      // The finger is still down: keep iOS from selecting the menu's text.
+      const sel = window.getSelection();
+      if (sel) sel.removeAllRanges();
       onMenu();
     }, 480);
   }, { passive: true });
@@ -605,7 +612,10 @@ function onPress(node, onClick, onMenu) {
     const t = ev.touches[0];
     if (start && t && Math.hypot(t.clientX - start.x, t.clientY - start.y) > 10) cancel();
   }, { passive: true });
-  node.addEventListener("touchend", cancel);
+  node.addEventListener("touchend", (ev) => {
+    cancel();
+    if (fired && ev.cancelable) ev.preventDefault();
+  });
   node.addEventListener("touchcancel", cancel);
   node.addEventListener("click", (ev) => {
     if (fired) {
@@ -1476,6 +1486,9 @@ const PANES = {
           el("button", { onclick: async () => { await invoke("lock"); showLock(); } }, icon("lock", 14), L("Kilitle")))),
       el("p", { cls: "note", text: L("Yanlış parolalarda bekleme süresi artar: 3 denemede 5 dakika, 12 denemeden sonra 24 saat.") }),
       el("p", { cls: "note", text: L("Ekran görüntüsü ve ekran kaydı engeli ile başka pencereye geçince bulanıklaştırma her zaman açıktır.") }),
+      shotGuard.failed()
+        ? el("p", { cls: "warn", text: L("Bu iPhone'da ekran görüntüsü engeli dokunmaları bozduğu için kapatıldı. Ekran kaydı ve yansıtma yine gizlenir.") })
+        : null,
       el("div", { cls: "lbl", text: L("Acil durum") }),
       group(
         row(L("Yanlış parolada her şeyi sil"), L("Geri alınamaz."),

@@ -117,6 +117,11 @@ pub fn run() {
                     shared
                         .in_front
                         .store(*focused, std::sync::atomic::Ordering::Relaxed);
+                    // iPhone: the app is active again, take the blur away.
+                    #[cfg(target_os = "ios")]
+                    if *focused {
+                        ios_privacy::cover(false);
+                    }
                 }
                 tauri::WindowEvent::CloseRequested { .. } => {
                     tauri::async_runtime::block_on(shared.save_if_dirty());
@@ -126,6 +131,10 @@ pub fn run() {
                 // usually dead: open them again.
                 #[cfg(mobile)]
                 tauri::WindowEvent::Suspended => {
+                    // iPhone: blur the app before iOS takes the app
+                    // switcher's picture of it.
+                    #[cfg(target_os = "ios")]
+                    ios_privacy::cover(true);
                     shared
                         .in_front
                         .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -133,6 +142,8 @@ pub fn run() {
                 }
                 #[cfg(mobile)]
                 tauri::WindowEvent::Resumed => {
+                    #[cfg(target_os = "ios")]
+                    ios_privacy::cover(false);
                     shared
                         .in_front
                         .store(true, std::sync::atomic::Ordering::Relaxed);
