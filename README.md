@@ -422,6 +422,16 @@ dosyalarının ve indirilen paketlerin adında sürüm yazar
 (ör. `PipPop-0.7.1-windows-msi` → `PipPop_0.7.1_x64_en-US.msi`). Uygulama
 içinde sürüm, kilit ekranının altında ve Ayarlar → Hakkında'da görünür.
 
+Apple TestFlight'ta her yeni sürüm numarası yeniden incelemeye girer; aynı
+numaranın sonraki yapıları incelemesiz geçer. Bu yüzden iPhone testleri
+sürerken sürüm numarası sabit tutulur:
+
+- **iPhone:** sürüm aynı kalır, yapı numarası her yüklemede tarih-saatten
+  gelir (ör. `0.7.1.2612091035`).
+- **Bilgisayar:** `desktop/BUILD` dosyasındaki yapı numarası artırılır;
+  2'den itibaren adda yazar (`PipPop_0.7.1-b2_x64_en-US.msi`, uygulamada
+  "Sürüm 0.7.1-b2"), git etiketi `v0.7.1-b2` olur.
+
 | Sürüm | Öne çıkanlar |
 |---|---|
 | 0.7.1 | iPhone düzeltmeleri: ekran görüntüsü engeli gerçekten açık (0.6'dan kalan "kapalı" ayarı siliniyor), uygulama değiştiricide sistemin bulanıklığı, QR okurken "Vazgeç" düğmesi, basılı tutunca menü yazısı seçilmiyor |

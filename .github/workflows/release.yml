@@ -96,7 +96,13 @@ jobs:
       - name: Read app version
         id: version
         shell: bash
-        run: echo "version=$(node -p "require('./desktop/tauri.conf.json').version")" >> "$GITHUB_OUTPUT"
+        # desktop/BUILD: the build number within one version (kept the same
+        # while Apple reviews it); from build 2 on it is part of the name.
+        run: |
+          v=$(node -p "require('./desktop/tauri.conf.json').version")
+          b=$(tr -dc 0-9 < desktop/BUILD)
+          [ -n "$b" ] && [ "$b" != 1 ] && v="$v-b$b"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Build installer
         working-directory: desktop
         run: tauri build ${{ matrix.args }} --config tauri.release.conf.json
@@ -124,6 +130,13 @@ jobs:
         shell: bash
         run: |
           f=$(ls ${{ matrix.out }})
+          # Build 2 and later: PipPop_0.7.1_x64… → PipPop_0.7.1-b2_x64…
+          v="${{ steps.version.outputs.version }}"
+          base=$(basename "$f")
+          case "$v" in *-b*)
+            new="$(dirname "$f")/PipPop_${v}_${base#PipPop_*_}"
+            mv "$f" "$new"; f=$new ;;
+          esac
           dir=$(dirname "$f")
           if command -v sha256sum > /dev/null; then sum="sha256sum"; else sum="shasum -a 256"; fi
           (cd "$dir" && $sum "$(basename "$f")" > SHA256SUMS.txt)

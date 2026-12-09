@@ -179,7 +179,10 @@ pub async fn status(state: S<'_>) -> R<Status> {
         unlocked: guard.is_some() && !screen_locked,
         screen_locked: guard.is_some() && screen_locked,
         wait_secs: state.wait_secs(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: match env!("PIPPOP_BUILD") {
+            "1" => env!("CARGO_PKG_VERSION").into(),
+            b => format!("{}-b{b}", env!("CARGO_PKG_VERSION")),
+        },
         token: guard.as_ref().map(|n| n.engine.my_token().to_string()),
         presence: guard.as_ref().map(|n| n.engine.settings.presence),
         net: state.status.lock().unwrap().clone(),
