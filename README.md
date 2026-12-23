@@ -132,7 +132,8 @@ yanında yeşil (çevrimiçi), kırmızı (meşgul) veya gri (çevrimdışı) no
 görünür. Durum yalnızca **kabul ettiğin** kişilere, şifreli olarak gider;
 yabancılar ve aradaki cihazlar göremez.
 
-**Görünmez:** Kişilerin seni çevrimdışı görür ve mesajlarına ✓✓ gitmez.
+**Görünmez:** Uygulama kapalıymış gibi davranır: kişilerine hiçbir durum mesajı
+gitmez, birkaç dakika içinde seni çevrimdışı görürler ve mesajlarına ✓✓ gitmez.
 Mesajları yine alırsın ve yazabilirsin.
 
 ### Bilgisayarım bozulursa / format atarsam?

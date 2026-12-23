@@ -87,6 +87,45 @@ async fn save_dialog(
     rx.await.ok().flatten()
 }
 
+/// What a command returns when the user said no in a question it asked;
+/// the page shows nothing for it.
+pub const CANCELLED: &str = "cancelled";
+
+/// Pictures we cannot decode, so cannot clean of their location data.
+fn may_carry_location(mime: &str) -> bool {
+    mime.starts_with("image/")
+        && !matches!(
+            mime,
+            "image/jpeg"
+                | "image/png"
+                | "image/webp"
+                | "image/tiff"
+                | "image/gif"
+                | "image/bmp"
+                | "image/x-icon"
+                | "image/vnd.microsoft.icon"
+        )
+}
+
+async fn confirm_uncleaned_photo(app: &AppHandle) -> bool {
+    use tauri_plugin_dialog::MessageDialogButtons;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(t(
+            "Bu fotoğrafta konum bilgisi (çekildiği yer) olabilir ve PipPop bu biçimi temizleyemiyor. Yine de gönderilsin mi?",
+            "This photo may contain location data (where it was taken), and PipPop can't clean this format. Send it anyway?",
+        ))
+        .title(t("Konum bilgisi", "Location data"))
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            t("Yine de gönder", "Send anyway"),
+            t("Vazgeç", "Cancel"),
+        ))
+        .show(move |ok| {
+            let _ = tx.send(ok);
+        });
+    rx.await.unwrap_or(false)
+}
+
 /// Only the last part of a name someone else chose for their file.
 fn safe_file_name(name: &str) -> String {
     let base = name
@@ -603,7 +642,7 @@ pub async fn send_file(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "dosya".into());
-    send_bytes(&state, conversation, data, name, caption)
+    send_bytes(&state, Some(&app), conversation, data, name, caption)
         .await
         .map(Some)
 }
@@ -612,6 +651,7 @@ pub async fn send_file(
 /// picker for these). Only the bytes come from the page, never a path.
 #[tauri::command]
 pub async fn send_picked(
+    app: AppHandle,
     state: S<'_>,
     conversation: Conversation,
     name: String,
@@ -630,6 +670,7 @@ pub async fn send_picked(
     if !view_once {
         return send_bytes(
             &state,
+            Some(&app),
             conversation,
             data,
             safe_file_name(&name),
@@ -720,6 +761,7 @@ pub async fn send_voice(state: S<'_>, conversation: Conversation, pcm: String) -
     .map_err(|e| e.to_string())??;
     send_bytes(
         &state,
+        None,
         conversation,
         wav,
         t("ses.wav", "voice.wav"),
@@ -795,6 +837,7 @@ pub async fn unlock_archive(state: S<'_>, passphrase: String) -> R<()> {
 /// sent and our copy kept.
 async fn send_bytes(
     state: &Arc<Shared>,
+    app: Option<&AppHandle>,
     conversation: Conversation,
     data: Vec<u8>,
     name: String,
@@ -803,6 +846,14 @@ async fn send_bytes(
     let mime = infer::get(&data)
         .map(|k| k.mime_type().to_owned())
         .unwrap_or_else(|| "application/octet-stream".into());
+    // HEIC (iPhone), AVIF, RAW…: we cannot open these to remove the
+    // location they may carry, so the user decides.
+    if may_carry_location(&mime)
+        && let Some(app) = app
+        && !confirm_uncleaned_photo(app).await
+    {
+        return Err(CANCELLED.into());
+    }
     // Photos: strip EXIF/GPS and downscale before anything leaves the device.
     let prepared = if matches!(
         mime.as_str(),
@@ -1170,5 +1221,16 @@ mod file_name_tests {
         assert_eq!(save_name("picture.exe", &png), "picture.png");
         assert_eq!(save_name("picture.PNG", &png), "picture.PNG");
         assert_eq!(save_name("notes.txt", b"just text"), "notes.txt");
+    }
+
+    #[test]
+    fn photos_we_cannot_clean_are_recognised() {
+        use super::may_carry_location;
+        assert!(may_carry_location("image/heif"));
+        assert!(may_carry_location("image/avif"));
+        assert!(may_carry_location("image/x-canon-cr2"));
+        assert!(!may_carry_location("image/jpeg"));
+        assert!(!may_carry_location("image/gif"));
+        assert!(!may_carry_location("application/pdf"));
     }
 }

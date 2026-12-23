@@ -106,7 +106,7 @@ const EN = {
   "hazır · {n}": "ready · {n}",
   "Durumun: Çevrimiçi": "Your status: Online",
   "Durumun: Meşgul": "Your status: Busy",
-  "Görünmezsin: kişilerin seni çevrimdışı görür ve ✓✓ almaz.": "You're invisible: your contacts see you as offline and get no ✓✓.",
+  "Görünmezsin: birkaç dakika içinde kişilerin seni çevrimdışı görür ve ✓✓ almaz.": "You're invisible: within a few minutes your contacts see you as offline, and they get no ✓✓.",
   "Çevrimiçi": "Online",
   "Meşgul": "Busy",
   "Görünmez": "Invisible",

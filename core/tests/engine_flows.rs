@@ -658,10 +658,15 @@ fn presence_dots_and_invisible_mode() {
     deliver(&mut bob, &p, T0 + 70);
     assert_eq!(presence_of(&bob, &at, T0 + 71), Presence::Busy);
 
-    // Invisible: Bob sees "offline" and gets no delivery receipts.
+    // Invisible: nothing is sent (like a closed app), Bob's dot goes grey
+    // when the last status expires, and he gets no delivery receipts.
     let p = alice.set_presence(MyPresence::Invisible, T0 + 80);
-    deliver(&mut bob, &p, T0 + 80);
-    assert_eq!(presence_of(&bob, &at, T0 + 81), Presence::Offline);
+    assert!(p.is_empty());
+    assert!(alice.presence_packets(T0 + 300).is_empty());
+    assert_eq!(
+        presence_of(&bob, &at, T0 + 70 + PRESENCE_TTL_SECS + 1),
+        Presence::Offline
+    );
     let (_, p) = bob.send_text(&at, "orada mısın?", T0 + 90).unwrap();
     let (events, receipts) = deliver(&mut alice, &p, T0 + 90);
     assert_eq!(texts(&events), ["orada mısın?"]);

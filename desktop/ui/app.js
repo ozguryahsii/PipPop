@@ -146,7 +146,8 @@ async function call(cmd, args) {
   try {
     return await invoke(cmd, args);
   } catch (e) {
-    toast(String(e));
+    // "cancelled": the user said no in a question the app asked.
+    if (String(e) !== "cancelled") toast(String(e));
     throw e;
   }
 }
@@ -500,7 +501,7 @@ $("my-presence").addEventListener("change", async (ev) => {
   } catch {
     return setPresenceUi(before);
   }
-  const msg = { online: "Durumun: Çevrimiçi", busy: "Durumun: Meşgul", invisible: "Görünmezsin: kişilerin seni çevrimdışı görür ve ✓✓ almaz." };
+  const msg = { online: "Durumun: Çevrimiçi", busy: "Durumun: Meşgul", invisible: "Görünmezsin: birkaç dakika içinde kişilerin seni çevrimdışı görür ve ✓✓ almaz." };
   toast(L(msg[v]));
 });
 
@@ -1099,7 +1100,7 @@ $("attach-btn").addEventListener("click", () => {
       item("image", L("Galeriden fotoğraf"), () => pickPhoto(conversation, { viewOnce: false })),
       TOUCH ? item("camera", L("Kamerayla çek"), () => pickPhoto(conversation, { viewOnce: false, camera: true })) : null,
       item("file", L("Dosya"), async () => {
-        const m = await call("send_file", { conversation, caption: "" });
+        const m = await call("send_file", { conversation, caption: "" }).catch(() => null);
         if (!m) return;
         if (same(conversation, state.current)) appendMessage(m);
         refreshSidebar();

@@ -841,13 +841,15 @@ impl Engine {
     }
 
     /// Our status for every accepted contact. Call on start-up and then
-    /// regularly (well within [`PRESENCE_TTL_SECS`]); while invisible we
-    /// say "offline", so the traffic looks the same.
+    /// regularly (well within [`PRESENCE_TTL_SECS`]). While invisible we
+    /// send nothing at all, exactly like a closed app: even an "offline"
+    /// message would show that the app is running. Our dot goes grey on
+    /// their side once the last status expires.
     pub fn presence_packets(&mut self, now: u64) -> Vec<Packet> {
         let presence = match self.settings.presence {
             MyPresence::Online => Presence::Online,
             MyPresence::Busy => Presence::Busy,
-            MyPresence::Invisible => Presence::Offline,
+            MyPresence::Invisible => return Vec::new(),
         };
         let tokens: Vec<Token> = self
             .contacts
