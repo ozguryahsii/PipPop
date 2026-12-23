@@ -54,12 +54,16 @@ pub const DEFAULT_HOPS: u8 = 64;
 const POW_CONTEXT: &[u8] = b"PipPop/pow/v1";
 
 /// Leading zero bits required, growing with packet size so bulk junk costs
-/// more. About 65 k / 131 k / 262 k hashes on average.
+/// more: bigger packets cost close to as much per byte as small ones.
+/// About 65 k hashes for a short message, 524 k for a file chunk (32 KiB)
+/// and 1 M for the largest packet.
 pub fn pow_difficulty(body_len: usize) -> u32 {
-    match body_len {
-        0..=6144 => 16,
-        6145..=34_000 => 17,
-        _ => 18,
+    match body_len.saturating_sub(1 + ENCAPPED_LEN + AEAD_TAG_LEN) {
+        0..=1024 => 16,
+        1025..=4096 => 17,
+        4097..=16_384 => 18,
+        16_385..=32_768 => 19,
+        _ => 20,
     }
 }
 

@@ -191,7 +191,26 @@ struct GroupStateSigned<'a> {
     revision: u64,
 }
 
+/// A group id that only its admin could have made: 6 random bytes, then 10
+/// bytes of a hash over the admin's key and those 6. Another member cannot
+/// claim the same id for a group of their own.
+pub fn group_id_for(admin: &[u8; 32], salt: [u8; 6]) -> GroupId {
+    let d = crate::util::sha256(&[b"PipPop/group-id/v1", admin, &salt]);
+    let mut id = [0u8; 16];
+    id[..6].copy_from_slice(&salt);
+    id[6..].copy_from_slice(&d[..10]);
+    id
+}
+
 impl GroupState {
+    /// Was the id made by this state's admin (see [`group_id_for`])?
+    /// Groups created before 0.7.1-b2 have random ids and are only
+    /// accepted when we already know them.
+    pub fn id_belongs_to_admin(&self) -> bool {
+        let salt: [u8; 6] = self.id[..6].try_into().expect("6 bytes");
+        group_id_for(&self.admin, salt) == self.id
+    }
+
     pub fn signed_bytes(&self) -> Vec<u8> {
         postcard::to_stdvec(&GroupStateSigned {
             context: "PipPop/group-state/v1",
@@ -230,5 +249,23 @@ impl GroupState {
 
     pub fn is_member(&self, identity_key: &[u8; 32]) -> bool {
         self.members.iter().any(|m| &m.identity_key == identity_key)
+    }
+}
+
+#[cfg(test)]
+mod group_id_tests {
+    use super::group_id_for;
+
+    #[test]
+    fn a_group_id_belongs_to_one_admin() {
+        let (alice, mallory) = ([1u8; 32], [2u8; 32]);
+        let id = group_id_for(&alice, [9; 6]);
+        assert_eq!(group_id_for(&alice, [9; 6]), id);
+        assert_ne!(
+            group_id_for(&mallory, [9; 6]),
+            id,
+            "another admin cannot make it"
+        );
+        assert_ne!(group_id_for(&alice, [8; 6]), id);
     }
 }

@@ -954,6 +954,38 @@ impl Engine {
                 .is_some_and(|v| v.iter().any(|m| m.id == id))
     }
 
+    /// Where a group message from `sender` is kept. Every member picks the
+    /// ids of their own messages, so another member could send ours or
+    /// someone else's id first to push the real message out: a message
+    /// only counts as a copy when the same sender sent it, and a clash
+    /// with someone else's message is kept under an id of its own.
+    /// `None`: we already have it (or deleted it).
+    fn group_local_id(
+        &self,
+        conversation: &Conversation,
+        sender: &Token,
+        id: &MessageId,
+    ) -> Option<MessageId> {
+        let list = self.messages.get(&conversation.key());
+        let taken_by = |mid: &MessageId| {
+            list.and_then(|v| v.iter().find(|m| m.id == hex(mid)))
+                .map(|m| m.from.as_ref() == Some(sender))
+        };
+        let buried = |mid: &MessageId| self.buried.contains(&buried_key(conversation, &hex(mid)));
+        match taken_by(id) {
+            None if !buried(id) => return Some(*id),
+            Some(true) => return None,
+            None => return None,
+            Some(false) => {}
+        }
+        let d = sha256(&[b"PipPop/group-message/v1", sender.as_str().as_bytes(), id]);
+        let alt: MessageId = d[..16].try_into().expect("16 bytes");
+        match taken_by(&alt) {
+            None if !buried(&alt) => Some(alt),
+            _ => None,
+        }
+    }
+
     pub fn send_text(
         &mut self,
         token: &Token,
@@ -1192,7 +1224,7 @@ impl Engine {
                 cards.push(c.card.clone());
             }
         }
-        let id: GroupId = random_array()?;
+        let id = crate::protocol::group_id_for(&self.identity.card().signing_key, random_array()?);
         let state = self.sign_group_state(id, name, cards, 1)?;
         self.groups.insert(
             id,
@@ -2500,6 +2532,11 @@ impl Engine {
         {
             return;
         }
+        // A group we do not know yet must carry an id its admin made: no
+        // other member can then pass off a group of their own as this one.
+        if !self.groups.contains_key(&gid) && !state.id_belongs_to_admin() {
+            return;
+        }
         // A member card that claims a known identity key under another
         // token (or ours) is forged: the whole state is refused.
         let my_token = self.my_token();
@@ -2726,13 +2763,14 @@ impl Engine {
                 text,
                 timer,
             } => {
-                if self.has_message(&conversation, &hex(&id))
-                    || text.chars().count() > MAX_TEXT_CHARS
-                {
+                let Some(local) = self.group_local_id(&conversation, &token, &id) else {
+                    return Handled::Done;
+                };
+                if text.chars().count() > MAX_TEXT_CHARS {
                     return Handled::Done;
                 }
                 let msg = StoredMessage {
-                    id: hex(&id),
+                    id: hex(&local),
                     conversation,
                     from: Some(token.clone()),
                     sent_at,
@@ -2752,11 +2790,11 @@ impl Engine {
                 caption,
                 timer,
             } => {
-                if !self.has_message(&conversation, &hex(&id)) {
+                if let Some(local) = self.group_local_id(&conversation, &token, &id) {
                     self.receive_attachment(
                         conversation,
                         Some(token.clone()),
-                        id,
+                        local,
                         sent_at,
                         manifest,
                         caption,
@@ -2774,11 +2812,11 @@ impl Engine {
                 manifest,
                 timer,
             } => {
-                if !self.has_message(&conversation, &hex(&id)) {
+                if let Some(local) = self.group_local_id(&conversation, &token, &id) {
                     self.receive_attachment(
                         conversation,
                         Some(token.clone()),
-                        id,
+                        local,
                         sent_at,
                         manifest,
                         String::new(),
@@ -2791,8 +2829,8 @@ impl Engine {
                 }
             }
             GroupBody::SetTimer { id, secs } => {
-                if !self.has_message(&conversation, &hex(&id)) {
-                    let msg = self.apply_timer(conversation, Some(token), id, secs, now);
+                if let Some(local) = self.group_local_id(&conversation, &token, &id) {
+                    let msg = self.apply_timer(conversation, Some(token), local, secs, now);
                     out.events.push(Event::Message(msg));
                 }
             }
@@ -3229,6 +3267,34 @@ mod identity_index_tests {
         assert_eq!(got, bt, "the known contact keeps the identity key");
         assert_eq!(me.by_identity_key[&bob_card.identity_key], bt);
         assert!(!me.contacts.contains_key(&forged.token()));
+    }
+
+    #[test]
+    fn a_copied_group_message_id_does_not_push_out_the_real_message() {
+        let mut me = Engine::new();
+        let conv = Conversation::Group("00".repeat(16));
+        let (mallory, bob) = (Engine::new().my_token(), Engine::new().my_token());
+        let id = [7u8; 16];
+        let stored = |from: &Token, mid: MessageId| StoredMessage {
+            id: hex(&mid),
+            conversation: conv.clone(),
+            from: Some(from.clone()),
+            sent_at: 1,
+            received_at: 1,
+            content: MessageContent::Text("x".into()),
+            status: MessageStatus::Received,
+            expires_at: None,
+        };
+        // Mallory's copy came first.
+        assert_eq!(me.group_local_id(&conv, &mallory, &id), Some(id));
+        me.push_message(stored(&mallory, id));
+        // Bob's real message is still kept, under an id of its own...
+        let alt = me.group_local_id(&conv, &bob, &id).expect("kept");
+        assert_ne!(alt, id);
+        me.push_message(stored(&bob, alt));
+        // ...and copies from either of them are copies.
+        assert_eq!(me.group_local_id(&conv, &bob, &id), None);
+        assert_eq!(me.group_local_id(&conv, &mallory, &id), None);
     }
 
     #[test]

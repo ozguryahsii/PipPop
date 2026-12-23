@@ -41,6 +41,19 @@ pub struct AttachmentManifest {
     /// Small preview shown before the full file arrives (already stripped of
     /// metadata). Travels inside the encrypted manifest.
     pub thumbnail: Option<Vec<u8>>,
+    /// A short hash of every encrypted chunk, in order. Chunks carry no
+    /// sender, and everyone in a group holds the file key: without these a
+    /// member could slip in a fake chunk first and spoil the download.
+    /// Empty in manifests saved by older versions.
+    #[serde(default)]
+    pub chunk_hashes: Vec<[u8; 16]>,
+}
+
+/// The short hash of one encrypted chunk (see `chunk_hashes`).
+fn chunk_hash(data: &[u8]) -> [u8; 16] {
+    sha256(&[b"PipPop/chunk/v1", data])[..16]
+        .try_into()
+        .expect("16 bytes")
 }
 
 impl std::fmt::Debug for AttachmentManifest {
@@ -132,6 +145,7 @@ pub fn encrypt(
         mime: mime.chars().take(100).collect(),
         name: name.chars().take(200).collect(),
         thumbnail,
+        chunk_hashes: chunks.iter().map(|c| chunk_hash(&c.data)).collect(),
     };
     Ok((manifest, chunks))
 }
@@ -149,6 +163,8 @@ impl Assembler {
         if manifest.size == 0
             || manifest.size as usize > MAX_ATTACHMENT_SIZE
             || manifest.chunk_count != expected
+            || (!manifest.chunk_hashes.is_empty()
+                && manifest.chunk_hashes.len() != manifest.chunk_count as usize)
         {
             return Err(Error::Attachment);
         }
@@ -162,6 +178,12 @@ impl Assembler {
     pub fn add(&mut self, chunk: &EncryptedChunk) -> Result<bool> {
         let m = &self.manifest;
         if chunk.attachment_id != m.id || chunk.index >= m.chunk_count {
+            return Err(Error::Attachment);
+        }
+        // A fake chunk is turned away, so the real one still fits later.
+        if let Some(h) = m.chunk_hashes.get(chunk.index as usize)
+            && *h != chunk_hash(&chunk.data)
+        {
             return Err(Error::Attachment);
         }
         if let std::collections::btree_map::Entry::Vacant(e) = self.received.entry(chunk.index) {
@@ -261,5 +283,36 @@ mod tests {
     #[test]
     fn limits() {
         assert!(encrypt(&[], "a", "b", None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod chunk_hash_tests {
+    use super::*;
+
+    #[test]
+    fn a_fake_chunk_cannot_spoil_the_download() {
+        let data = vec![5u8; CHUNK_SIZE + 10];
+        let (manifest, chunks) = encrypt(&data, "application/octet-stream", "f", None).unwrap();
+        let mut a = Assembler::new(manifest.clone()).unwrap();
+        // Someone who holds the key makes a chunk of their own for slot 0.
+        let c = cipher(&manifest.key);
+        let fake = EncryptedChunk {
+            attachment_id: manifest.id,
+            index: 0,
+            data: c
+                .encrypt(
+                    &nonce(&manifest.id, 0, false),
+                    Payload {
+                        msg: &vec![6u8; CHUNK_SIZE],
+                        aad: &aad(&manifest.id, manifest.chunk_count),
+                    },
+                )
+                .unwrap(),
+        };
+        assert!(a.add(&fake).is_err());
+        assert!(!a.add(&chunks[0]).unwrap());
+        assert!(a.add(&chunks[1]).unwrap());
+        assert_eq!(a.finish().unwrap(), data);
     }
 }
