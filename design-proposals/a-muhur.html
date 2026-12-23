@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>PipPop – Öneri A: Mühür</title>
+<style>
+@font-face { font-family: "Caslon"; src: url(fonts/libre-caslon-text-latin-400-normal.woff2) format("woff2"); font-weight: 400; }
+@font-face { font-family: "Caslon"; src: url(fonts/libre-caslon-text-latin-700-normal.woff2) format("woff2"); font-weight: 700; }
+@font-face { font-family: "Caslon"; src: url(fonts/libre-caslon-text-latin-ext-400-normal.woff2) format("woff2"); font-weight: 400; unicode-range: U+0100-024F; }
+@font-face { font-family: "Public"; src: url(fonts/public-sans-latin-400-normal.woff2) format("woff2"); font-weight: 400; }
+@font-face { font-family: "Public"; src: url(fonts/public-sans-latin-500-normal.woff2) format("woff2"); font-weight: 500; }
+@font-face { font-family: "Public"; src: url(fonts/public-sans-latin-600-normal.woff2) format("woff2"); font-weight: 600; }
+@font-face { font-family: "Public"; src: url(fonts/public-sans-latin-ext-400-normal.woff2) format("woff2"); font-weight: 400; unicode-range: U+0100-024F; }
+@font-face { font-family: "Public"; src: url(fonts/public-sans-latin-ext-500-normal.woff2) format("woff2"); font-weight: 500; unicode-range: U+0100-024F; }
+
+:root {
+  /* Lacivert gece, pirinç mühür, fildişi mürekkep */
+  --night: #142030; --panel: #182637; --side: #111b29; --line: #263548;
+  --ivory: #ece6d6; --muted: #8d99a8; --brass: #b8925a; --brass-hi: #dcbd84; --brass-lo: #7d5f33;
+  --mine: #213249; --theirs: #1a2a3c;
+  --serif: "Caslon", Georgia, serif; --sans: "Public", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: #0c131d; font-family: var(--sans); color: var(--ivory); padding: 40px; }
+.stage { display: flex; gap: 48px; align-items: flex-start; }
+
+/* ── seal: the one memorable thing ── */
+.seal {
+  --s: 40px; width: var(--s); height: var(--s); border-radius: 50%; flex: none;
+  display: grid; place-items: center; position: relative;
+  background: radial-gradient(circle at 35% 30%, var(--brass-hi), var(--brass) 45%, var(--brass-lo) 100%);
+  box-shadow: inset 0 -2px 3px rgba(0,0,0,.35), inset 0 2px 2px rgba(255,240,210,.35), 0 1px 2px rgba(0,0,0,.5);
+  font-family: var(--serif); font-weight: 700; color: #3d2c12; font-size: calc(var(--s) * .44);
+  text-shadow: 0 1px 0 rgba(255,235,200,.45);
+}
+.seal::before { content: ""; position: absolute; inset: 3px; border-radius: 50%; border: 1px solid rgba(61,44,18,.45); }
+.seal.group { border-radius: 30%; }
+.seal.group::before { border-radius: 28%; }
+.seal.dim { filter: saturate(.25) brightness(.8); }
+
+/* ── desktop window ── */
+.window { width: 1120px; height: 700px; display: grid; grid-template-columns: 310px 1fr; border-radius: 10px; overflow: hidden; background: var(--night); box-shadow: 0 30px 80px rgba(0,0,0,.55); border: 1px solid #1f2d40; }
+.side { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+.brand { display: flex; align-items: center; gap: 12px; padding: 20px 20px 16px; }
+.brand .word { font-family: var(--serif); font-size: 22px; letter-spacing: .2px; }
+.brand .net { margin-left: auto; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: #79a88a; }
+.search { margin: 0 16px 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); font-size: 13px; }
+.list { flex: 1; overflow: hidden; }
+.item { display: flex; gap: 12px; align-items: center; padding: 12px 20px; border-left: 2px solid transparent; }
+.item.on { background: var(--panel); border-left-color: var(--brass); }
+.item .who { flex: 1; min-width: 0; }
+.item .name { font-family: var(--serif); font-size: 16px; display: flex; justify-content: space-between; }
+.item .name time { font-family: var(--sans); font-size: 11.5px; color: var(--muted); }
+.item .last { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.badge { background: var(--brass); color: #2a1e0b; font-size: 11px; font-weight: 600; border-radius: 9px; padding: 1px 7px; }
+.invite { margin: 8px 16px 12px; padding: 12px 14px; border: 1px dashed var(--brass-lo); border-radius: 8px; font-size: 13px; }
+.invite b { font-family: var(--serif); font-weight: 400; font-size: 15px; display: block; margin-bottom: 4px; }
+.invite .row { display: flex; gap: 8px; margin-top: 10px; }
+.btn { border: 1px solid var(--line); background: none; color: var(--ivory); border-radius: 7px; padding: 6px 12px; font: 500 12.5px var(--sans); }
+.btn.gold { background: var(--brass); border-color: var(--brass); color: #22180a; }
+
+.chat { display: flex; flex-direction: column; min-width: 0; }
+.head { display: flex; align-items: center; gap: 14px; padding: 16px 24px; border-bottom: 1px solid var(--line); }
+.head .t { font-family: var(--serif); font-size: 20px; }
+.head .s { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+.head .ver { margin-left: auto; font-size: 12.5px; color: var(--brass-hi); display: flex; gap: 6px; align-items: center; }
+.msgs { flex: 1; padding: 24px 56px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+.day { align-self: center; font-family: var(--serif); font-style: italic; color: var(--muted); font-size: 13.5px; margin: 6px 0; }
+.m { max-width: 62%; padding: 10px 14px 8px; border-radius: 12px; font-size: 14.5px; line-height: 1.5; }
+.m.th { background: var(--theirs); border-top-left-radius: 3px; align-self: flex-start; }
+.m.me { background: var(--mine); border-top-right-radius: 3px; align-self: flex-end; }
+.m .meta { font-size: 11px; color: var(--muted); text-align: right; margin-top: 3px; }
+.m .meta .ok { color: var(--brass-hi); }
+.photo { width: 260px; height: 160px; border-radius: 8px; background: linear-gradient(135deg, #2c4a5e, #1f3346 60%, #3a5a52); margin-bottom: 6px; }
+.once { display: flex; gap: 10px; align-items: center; color: var(--brass-hi); font-size: 13.5px; }
+.timer { align-self: center; font-size: 12.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 20px; padding: 4px 12px; }
+.compose { display: flex; gap: 10px; align-items: center; padding: 14px 24px 18px; border-top: 1px solid var(--line); }
+.compose .field { flex: 1; padding: 11px 14px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted); font-size: 14px; }
+.ic { width: 20px; height: 20px; stroke: var(--muted); fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.send { width: 40px; height: 40px; border-radius: 50%; background: var(--brass); display: grid; place-items: center; }
+.send .ic { stroke: #22180a; }
+
+/* ── phone ── */
+.phone { width: 360px; height: 740px; border-radius: 44px; background: #05080d; padding: 12px; box-shadow: 0 30px 80px rgba(0,0,0,.55); }
+.screen { height: 100%; border-radius: 34px; overflow: hidden; background: var(--night); display: flex; flex-direction: column; }
+.lock { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; padding: 30px; text-align: center; }
+.lock .seal { --s: 112px; }
+.lock h1 { font-family: var(--serif); font-weight: 400; font-size: 28px; margin: 0; }
+.lock p { color: var(--muted); font-size: 13.5px; margin: 0; max-width: 240px; line-height: 1.5; }
+.lock .pw { width: 100%; padding: 13px 14px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted); font-size: 14px; text-align: left; }
+.lock .btn.gold { width: 100%; padding: 12px; font-size: 14px; border-radius: 10px; }
+.note { margin-top: 24px; max-width: 1120px; color: #a9b3bf; font-size: 14px; line-height: 1.6; }
+.note h2 { font-family: var(--serif); font-weight: 400; color: var(--ivory); font-size: 24px; margin: 0 0 6px; }
+.swatches { display: flex; gap: 10px; margin-top: 12px; }
+.sw { width: 34px; height: 34px; border-radius: 6px; border: 1px solid #2a3a50; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="window">
+    <aside class="side">
+      <div class="brand"><div class="seal" style="--s:30px">P</div><span class="word">PipPop</span><span class="net"><span class="dot"></span>Tor · 3 cihaz</span></div>
+      <div class="search">Sohbetlerde ara</div>
+      <div class="invite"><b>“Kamp 2027” grubuna davet</b><span style="color:var(--muted)">Davet eden kişilerinde değil. Katılırsan 6 üye seni görür.</span><div class="row"><button class="btn gold">Katıl</button><button class="btn">Reddet</button></div></div>
+      <div class="list">
+        <div class="item on"><div class="seal">A</div><div class="who"><div class="name">Ayşe<time>14:32</time></div><div class="last">Akşam dokuzda limanda buluşalım.</div></div></div>
+        <div class="item"><div class="seal group">K</div><div class="who"><div class="name">Kitap kulübü<time>13:05</time></div><div class="last">Mehmet: Bu ay Tutunamayanlar.</div></div><span class="badge">3</span></div>
+        <div class="item"><div class="seal">M</div><div class="who"><div class="name">Mehmet<time>Dün</time></div><div class="last">Sesli mesaj · 0:24</div></div></div>
+        <div class="item"><div class="seal dim">E</div><div class="who"><div class="name">Elif<time>Pzt</time></div><div class="last">Tek gösterimlik fotoğraf açıldı</div></div></div>
+      </div>
+    </aside>
+    <section class="chat">
+      <div class="head"><div class="seal">A</div><div><div class="t">Ayşe</div><div class="s">Çevrimiçi · mesajlar 1 günde silinir</div></div>
+        <span class="ver"><svg class="ic" style="stroke:var(--brass-hi)" viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg>Yüz yüze doğrulandı</span></div>
+      <div class="msgs">
+        <div class="day">Bugün</div>
+        <div class="timer">Ayşe, kaybolan mesajları 1 güne ayarladı</div>
+        <div class="m th">Fotoğrafları aldın mı? Liman tarafı biraz kalabalıktı.<div class="meta">14:20</div></div>
+        <div class="m me"><div class="photo"></div>Aldım, bu çok güzel olmuş. Konum bilgisini sildim.<div class="meta">14:24 <span class="ok">✓✓</span></div></div>
+        <div class="m th"><div class="once"><div class="seal" style="--s:26px">1</div>Tek gösterimlik fotoğraf · açmak için dokun</div><div class="meta">14:29</div></div>
+        <div class="m th">Akşam dokuzda limanda buluşalım.<div class="meta">14:32</div></div>
+      </div>
+      <div class="compose">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M21 12l-8.5 8.5a5 5 0 01-7-7L14 5a3.5 3.5 0 015 5l-8.5 8.5a2 2 0 01-3-3L15 8"/></svg>
+        <div class="field">Mesaj yaz</div>
+        <svg class="ic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>
+        <div class="send"><svg class="ic" viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2-7z"/></svg></div>
+      </div>
+    </section>
+  </div>
+  <div class="phone"><div class="screen">
+    <div class="lock">
+      <div class="seal">P</div>
+      <h1>PipPop</h1>
+      <p>Mesajların bu cihazda mühürlü. Açmak için parolanı yaz.</p>
+      <div class="pw">Parola</div>
+      <button class="btn gold">Mührü aç</button>
+    </div>
+  </div></div>
+</div>
+<div class="note">
+  <h2>Öneri A · Mühür</h2>
+  Gece laciverti, pirinç ve fildişi. Her kişinin harfi, kabartma balmumu mühür gibi basılı; gruplar köşeli mühür. Kilit ekranı büyük bir mühür: parolayı yazınca “mühür açılır”. İsimler ve başlıklar klasik Caslon harfiyle, mesajlar sade ve okunaklı bir yazıyla. Diplomatik bir mektup çantası hissi: ağırbaşlı, gösterişsiz, güven veren.
+  <div class="swatches"><div class="sw" style="background:#142030"></div><div class="sw" style="background:#111b29"></div><div class="sw" style="background:#213249"></div><div class="sw" style="background:#b8925a"></div><div class="sw" style="background:#ece6d6"></div><div class="sw" style="background:#8d99a8"></div></div>
+</div>
+</body>
+</html>
