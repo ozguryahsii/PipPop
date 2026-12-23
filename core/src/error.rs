@@ -10,6 +10,8 @@ pub enum Error {
     InvalidCard,
     #[error("contact card signature does not verify")]
     BadSignature,
+    #[error("contact card from an older PipPop version")]
+    OldCard,
     #[error("unknown contact")]
     UnknownContact,
     #[error("unknown group")]

@@ -2018,6 +2018,9 @@ impl Engine {
             if let Some(card) = payload.intro
                 && card.same_keys(&contact.card)
                 && card != contact.card
+                // Never back to an older card without the identity-key
+                // signature.
+                && (card.is_bound() || !contact.card.is_bound())
                 && now >= contact.card_changed_at + CARD_CHANGE_INTERVAL_SECS
                 && card.verify().is_ok()
             {
@@ -2055,7 +2058,7 @@ impl Engine {
             };
             let Some(card) = payload
                 .intro
-                .filter(|c| c.identity_key == sender && c.verify().is_ok())
+                .filter(|c| c.identity_key == sender && c.is_bound() && c.verify().is_ok())
             else {
                 return Decrypted::Drop;
             };
@@ -2546,6 +2549,13 @@ impl Engine {
                     .by_identity_key
                     .get(&c.identity_key)
                     .is_some_and(|t| *t != c.token())
+        }) {
+            return;
+        }
+        // People we do not know yet come in with a card their identity key
+        // signed too (version 3): an older card could name anyone's key.
+        if state.members.iter().any(|c| {
+            c.identity_key != me && !self.contacts.contains_key(&c.token()) && !c.is_bound()
         }) {
             return;
         }

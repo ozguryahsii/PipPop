@@ -14,6 +14,8 @@ media = ["dep:image"]
 
 [dependencies]
 vodozemac = "0.12"
+# XEdDSA: the Curve25519 identity key signs the contact card too (xeddsa.rs).
+curve25519-dalek = "5"
 hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "x25519", "mlkem", "chacha", "hkdfsha2"] }
 chacha20poly1305 = "0.11"
 argon2 = "0.6"

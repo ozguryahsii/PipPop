@@ -190,6 +190,10 @@ fn tr(e: Error) -> String {
             "Kişi kartı geçersiz. Kartın tamamını kopyaladığından emin ol.",
             "Invalid contact card. Make sure you copied the whole card.",
         ),
+        Error::OldCard => t(
+            "Bu kart eski bir PipPop sürümünden. Kişinin uygulamayı güncelleyip kartını yeniden paylaşması gerekiyor.",
+            "This card is from an older PipPop version. The contact needs to update the app and share their card again.",
+        ),
         Error::SelfContact => t(
             "Kendi kartını ekleyemezsin.",
             "You can't add your own card.",

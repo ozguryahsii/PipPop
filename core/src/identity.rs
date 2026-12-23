@@ -41,7 +41,12 @@ pub type InboxSecretKey = <InboxKem as Kem>::PrivateKey;
 pub type InboxPublicKey = <InboxKem as Kem>::PublicKey;
 
 const CARD_PREFIX: &str = "pippop2.";
-const CARD_VERSION: u8 = 2;
+/// Version 3 cards carry a second signature, made with the Olm identity key
+/// itself (XEdDSA), so nobody can put someone else's identity key into a
+/// card of their own. Version 2 cards (before 0.7.1-b2) are still read for
+/// contacts we already have, never for new ones.
+const CARD_VERSION: u8 = 3;
+const LEGACY_CARD_VERSION: u8 = 2;
 const CARD_SIGNING_CONTEXT: &[u8] = b"PipPop/contact-card/v2";
 const TOKEN_CONTEXT: &[u8] = b"PipPop/token/v2";
 /// 15 bytes = 120 bits = 24 Crockford base32 characters.
@@ -119,18 +124,26 @@ impl ContactCard {
         out
     }
 
-    /// Check the self-signature and that every key is well-formed.
+    /// Check the signatures and that every key is well-formed.
     pub fn verify(&self) -> Result<()> {
-        if self.version != CARD_VERSION {
-            return Err(Error::InvalidCard);
-        }
+        let ed_len = match self.version {
+            CARD_VERSION if self.signature.len() == 128 => 64,
+            LEGACY_CARD_VERSION if self.signature.len() == 64 => 64,
+            _ => return Err(Error::InvalidCard),
+        };
         let signing =
             Ed25519PublicKey::from_slice(&self.signing_key).map_err(|_| Error::InvalidCard)?;
-        let signature =
-            Ed25519Signature::from_slice(&self.signature).map_err(|_| Error::InvalidCard)?;
+        let signature = Ed25519Signature::from_slice(&self.signature[..ed_len])
+            .map_err(|_| Error::InvalidCard)?;
+        let signed = self.signed_bytes();
         signing
-            .verify(&self.signed_bytes(), &signature)
+            .verify(&signed, &signature)
             .map_err(|_| Error::BadSignature)?;
+        if self.is_bound()
+            && !crate::xeddsa::verify(&self.identity_key, &signed, &self.signature[ed_len..])
+        {
+            return Err(Error::BadSignature);
+        }
         self.inbox_public_key()?;
         if self.onion.as_deref().is_some_and(|o| !is_valid_onion(o)) {
             return Err(Error::InvalidCard);
@@ -140,6 +153,11 @@ impl ContactCard {
 
     pub fn token(&self) -> Token {
         Token::derive(&self.signing_key, &self.identity_key, &self.inbox_key)
+    }
+
+    /// Signed by the identity key too (version 3); see [`CARD_VERSION`].
+    pub fn is_bound(&self) -> bool {
+        self.version == CARD_VERSION
     }
 
     pub fn identity_key(&self) -> Curve25519PublicKey {
@@ -180,6 +198,9 @@ impl ContactCard {
         let bytes = b64_decode(body).map_err(|_| Error::InvalidCard)?;
         let card: ContactCard = postcard::from_bytes(&bytes).map_err(|_| Error::InvalidCard)?;
         card.verify()?;
+        if !card.is_bound() {
+            return Err(Error::OldCard);
+        }
         Ok(card)
     }
 }
@@ -243,6 +264,18 @@ fn account_from_seed(seed: &[u8; 32]) -> Account {
     let pickle: AccountPickle =
         serde_json::from_str(&pickle).expect("account pickle format matches vodozemac");
     Account::from_pickle(pickle)
+}
+
+/// The private Curve25519 identity key, read from the account's saved form
+/// (vodozemac offers no other way to get at it).
+fn identity_secret(account: &Account) -> Zeroizing<[u8; 32]> {
+    #[derive(Deserialize)]
+    struct Secret {
+        diffie_hellman_key: Zeroizing<[u8; 32]>,
+    }
+    let json = Zeroizing::new(serde_json::to_string(&account.pickle()).expect("pickle serialises"));
+    let s: Secret = serde_json::from_str(&json).expect("account pickle has the identity key");
+    s.diffie_hellman_key
 }
 
 /// Turns 24 recovery words back into the identity seed.
@@ -319,7 +352,10 @@ impl Identity {
             onion: onion.clone(),
             signature: Vec::new(),
         };
-        card.signature = account.sign(card.signed_bytes()).to_bytes().to_vec();
+        let signed = card.signed_bytes();
+        let mut signature = account.sign(&signed).to_bytes().to_vec();
+        signature.extend_from_slice(&crate::xeddsa::sign(&identity_secret(&account), &signed));
+        card.signature = signature;
         Self {
             seed: None,
             account,
@@ -421,6 +457,34 @@ mod tests {
         assert!(matches!(card.verify(), Err(Error::BadSignature)));
         assert!(ContactCard::decode("pippop2.AAAA").is_err());
         assert!(ContactCard::decode("hello").is_err());
+    }
+
+    #[test]
+    fn a_card_cannot_borrow_someone_elses_identity_key() {
+        // Mallory signs a card naming Bob's identity key with her own
+        // signing key: the identity-key signature cannot be made.
+        let bob = Identity::generate();
+        let mallory = Identity::generate();
+        let mut forged = mallory.card().clone();
+        forged.identity_key = bob.card().identity_key;
+        forged.signature = mallory
+            .account
+            .sign(forged.signed_bytes())
+            .to_bytes()
+            .to_vec();
+        forged
+            .signature
+            .extend_from_slice(&mallory.card().signature[64..]);
+        assert!(forged.verify().is_err());
+        // An old (version 2) card is not taken for a new contact.
+        let mut old = mallory.card().clone();
+        old.version = 2;
+        old.signature = mallory.account.sign(old.signed_bytes()).to_bytes().to_vec();
+        assert!(old.verify().is_ok());
+        assert!(matches!(
+            ContactCard::decode(&old.encode()),
+            Err(Error::OldCard)
+        ));
     }
 
     #[test]
