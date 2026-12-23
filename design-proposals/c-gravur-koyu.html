@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>PipPop – Öneri B2: Gravür, simge renkleri</title>
+<style>
+@font-face { font-family: "Bodoni"; src: url(fonts/bodoni-moda-latin-500-normal.woff2) format("woff2"); font-weight: 500; }
+@font-face { font-family: "Bodoni"; src: url(fonts/bodoni-moda-latin-600-normal.woff2) format("woff2"); font-weight: 600; }
+@font-face { font-family: "Bodoni"; src: url(fonts/bodoni-moda-latin-ext-500-normal.woff2) format("woff2"); font-weight: 500; unicode-range: U+0100-024F; }
+@font-face { font-family: "Hanken"; src: url(fonts/hanken-grotesk-latin-400-normal.woff2) format("woff2"); font-weight: 400; }
+@font-face { font-family: "Hanken"; src: url(fonts/hanken-grotesk-latin-500-normal.woff2) format("woff2"); font-weight: 500; }
+@font-face { font-family: "Hanken"; src: url(fonts/hanken-grotesk-latin-600-normal.woff2) format("woff2"); font-weight: 600; }
+@font-face { font-family: "Hanken"; src: url(fonts/hanken-grotesk-latin-ext-400-normal.woff2) format("woff2"); font-weight: 400; unicode-range: U+0100-024F; }
+@font-face { font-family: "Hanken"; src: url(fonts/hanken-grotesk-latin-ext-500-normal.woff2) format("woff2"); font-weight: 500; unicode-range: U+0100-024F; }
+
+:root {
+  /* Simgeden: mor → çivit → deniz yeşili; porselen zemin üstünde koyu çivit mürekkep */
+  --porcelain: #f1f1f6; --paper: #fbfbfd; --line: #dadbe6; --graphite: #1e1f2b; --muted: #61637a;
+  --green: #3730a3; --green-hi: #4f46e5; --teal: #0e7490; --violet: #6d28d9;
+  --tint: #e9e8fa; --theirs: #ffffff;
+  --display: "Bodoni", Didot, serif; --sans: "Hanken", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: #e2e2ec; font-family: var(--sans); color: var(--graphite); padding: 40px; }
+.stage { display: flex; gap: 48px; align-items: flex-start; }
+
+/* ── guilloché: the one memorable thing (banknote anti-forgery engraving) ── */
+.guilloche { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.guilloche path { fill: none; stroke: url(#ink); stroke-width: .6; opacity: .35; }
+
+.window { width: 1120px; height: 700px; display: grid; grid-template-columns: 310px 1fr; border-radius: 10px; overflow: hidden; background: var(--paper); box-shadow: 0 30px 70px rgba(40,35,90,.2); border: 1px solid #d3d3e0; }
+.side { background: var(--porcelain); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+.brand { position: relative; height: 112px; padding: 20px; overflow: hidden; border-bottom: 1px solid var(--line); background: var(--paper); }
+.brand .word { position: relative; font-family: var(--display); font-weight: 600; font-size: 30px; letter-spacing: .3px; color: var(--green); }
+.brand .serial { position: relative; font-family: var(--display); font-weight: 500; font-size: 13.5px; color: var(--muted); margin-top: 4px; letter-spacing: 1px; }
+.search { margin: 14px 16px 6px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); font-size: 13px; background: var(--paper); }
+.item { display: flex; gap: 12px; align-items: center; padding: 12px 18px; }
+.item.on { background: var(--paper); box-shadow: inset 3px 0 0 var(--green); }
+.av { width: 40px; height: 40px; border-radius: 50%; flex: none; display: grid; place-items: center; font-family: var(--display); font-weight: 600; font-size: 18px; color: var(--green);
+  background: var(--paper); border: 1px solid var(--green); box-shadow: inset 0 0 0 3px var(--paper), inset 0 0 0 4px rgba(55,48,163,.3); }
+.av.group { border-radius: 9px; box-shadow: inset 0 0 0 3px var(--paper), inset 0 0 0 4px rgba(55,48,163,.3); }
+.who { flex: 1; min-width: 0; }
+.name { font-weight: 600; font-size: 14.5px; display: flex; justify-content: space-between; }
+.name time { font-weight: 400; font-size: 11.5px; color: var(--muted); }
+.last { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.badge { background: var(--green); color: #fff; font-size: 11px; font-weight: 600; border-radius: 9px; padding: 1px 7px; }
+.invite { margin: 10px 16px; padding: 12px 14px; border: 1px solid var(--line); border-left: 3px solid var(--green); border-radius: 6px; background: var(--paper); font-size: 13px; }
+.invite b { display: block; font-size: 14px; margin-bottom: 3px; }
+.invite .row { display: flex; gap: 8px; margin-top: 10px; }
+.btn { border: 1px solid var(--line); background: var(--paper); color: var(--graphite); border-radius: 6px; padding: 6px 12px; font: 500 12.5px var(--sans); }
+.btn.green { background: var(--green); border-color: var(--green); color: #fff; }
+
+.chat { display: flex; flex-direction: column; min-width: 0; }
+.head { display: flex; align-items: center; gap: 14px; padding: 16px 26px; border-bottom: 1px solid var(--line); }
+.head .t { font-family: var(--display); font-weight: 600; font-size: 22px; }
+.head .s { font-size: 12.5px; color: var(--muted); }
+.ver { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--teal); border: 1px solid rgba(14,116,144,.35); border-radius: 20px; padding: 5px 12px 5px 6px; }
+.ver .chk { width: 18px; height: 18px; border-radius: 50%; background: var(--teal); display: grid; place-items: center; color: #fff; font-size: 11px; }
+.msgs { flex: 1; padding: 22px 60px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; background: var(--porcelain); }
+.day { align-self: center; font-family: var(--display); font-weight: 500; color: var(--muted); font-size: 14px; letter-spacing: .5px; margin: 4px 0; }
+.sys { align-self: center; font-size: 12.5px; color: var(--muted); }
+.m { max-width: 60%; padding: 10px 14px 7px; border-radius: 10px; font-size: 14.5px; line-height: 1.5; border: 1px solid var(--line); }
+.m.th { background: var(--theirs); align-self: flex-start; border-bottom-left-radius: 2px; }
+.m.me { background: var(--tint); border-color: #d6d4f3; align-self: flex-end; border-bottom-right-radius: 2px; }
+.meta { font-size: 11px; color: var(--muted); text-align: right; margin-top: 2px; }
+.meta .ok { color: var(--teal); font-weight: 600; }
+.photo { width: 260px; height: 160px; border-radius: 6px; background: linear-gradient(140deg, #c4c2ea, #8f9fd6 55%, #9fd0d3); margin-bottom: 6px; }
+.once { display: flex; align-items: center; gap: 10px; color: var(--green); font-size: 13.5px; font-weight: 500; }
+.once .ring { width: 26px; height: 26px; border-radius: 50%; border: 1.5px dashed var(--green); display: grid; place-items: center; font-family: var(--display); font-size: 13px; }
+.compose { display: flex; gap: 10px; align-items: center; padding: 14px 26px 18px; border-top: 1px solid var(--line); }
+.field { flex: 1; padding: 11px 14px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); font-size: 14px; }
+.ic { width: 20px; height: 20px; stroke: var(--muted); fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.send { width: 40px; height: 40px; border-radius: 8px; background: var(--green); display: grid; place-items: center; }
+.send .ic { stroke: #fff; }
+
+.phone { width: 360px; height: 740px; border-radius: 44px; background: #1c1b2b; padding: 12px; box-shadow: 0 30px 70px rgba(40,35,90,.26); }
+.screen { position: relative; height: 100%; border-radius: 34px; overflow: hidden; background: var(--paper); display: flex; flex-direction: column; }
+.lock { position: relative; flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: 14px; padding: 34px 28px 44px; }
+.lock .rosette { position: absolute; left: 50%; top: 150px; width: 300px; height: 300px; transform: translateX(-50%); }
+.lock .rosette path { fill: none; stroke: url(#ink2); stroke-width: .7; opacity: .8; }
+.lock h1 { font-family: var(--display); font-weight: 600; font-size: 40px; color: var(--green); margin: 0; }
+.lock .serial { font-family: var(--display); font-weight: 500; color: var(--muted); letter-spacing: 1.2px; font-size: 14px; margin-top: -10px; }
+.lock .pw { padding: 13px 14px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); font-size: 14px; background: #fff; }
+.lock .btn.green { padding: 12px; font-size: 14px; border-radius: 8px; }
+.note { margin-top: 24px; max-width: 1120px; color: #4a4b5e; font-size: 14px; line-height: 1.6; }
+.note h2 { font-family: var(--display); font-weight: 600; color: var(--green); font-size: 26px; margin: 0 0 6px; }
+.swatches { display: flex; gap: 10px; margin-top: 12px; }
+.sw { width: 34px; height: 34px; border-radius: 6px; border: 1px solid #c9c9d8; }
+.brand .logo { position: absolute; right: 18px; top: 22px; width: 34px; height: 34px; }
+.lock .logo { position: absolute; left: 50%; top: 267px; width: 66px; height: 66px; transform: translateX(-50%); filter: drop-shadow(0 4px 10px rgba(55,48,163,.3)); }
+
+/* ── koyu tema: gece mürekkebi, aynı simge renkleri ── */
+:root {
+  --porcelain: #15141f; --paper: #1c1b29; --line: #2e2d43; --graphite: #e9e8f4; --muted: #9d9cb6;
+  --green: #a39df6; --teal: #4cc6c0; --tint: #2a2752; --theirs: #211f31;
+}
+body { background: #0e0d16; }
+.window { border-color: #2a293c; box-shadow: 0 30px 80px rgba(0,0,0,.55); }
+.btn.green, .send, .badge { background: #5148e0; border-color: #5148e0; color: #fff; }
+.btn.green { color: #fff; }
+.m.me { border-color: #38346a; }
+.m.th { border-color: #2c2a40; }
+.lock .pw { background: #211f31; }
+.phone { background: #050409; box-shadow: 0 30px 80px rgba(0,0,0,.6); }
+.guilloche path { opacity: .5; }
+.lock .rosette path { opacity: .95; }
+.lock .logo { filter: drop-shadow(0 4px 14px rgba(124,58,237,.45)); }
+.photo { background: linear-gradient(140deg, #3a3478, #2c4f86 55%, #1f6f74); }
+.ver { border-color: rgba(76,198,192,.4); }
+.ver .chk { color: #0c1f22; }
+.note { color: #a9a8c0; }
+.sw { border-color: #34334a; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="window">
+    <aside class="side">
+      <div class="brand"><svg class="guilloche" id="band" viewBox="0 0 310 112" preserveAspectRatio="none"><defs><linearGradient id="ink" x1="0" x2="1"><stop offset="0" stop-color="#7C3AED"/><stop offset=".55" stop-color="#4F46E5"/><stop offset="1" stop-color="#0EA5A4"/></linearGradient></defs></svg><img class="logo" src="../desktop/ui/logo.svg" alt="">
+        <div class="word">PipPop</div><div class="serial">PIP-7KQ2-M9XA-4T</div></div>
+      <div class="search">Sohbetlerde ara</div>
+      <div class="invite"><b>“Kamp 2027” grubuna davet</b><span style="color:var(--muted)">Davet eden kişilerinde değil. Katılırsan 6 üye seni görür.</span><div class="row"><button class="btn green">Katıl</button><button class="btn">Reddet</button></div></div>
+      <div class="item on"><div class="av">A</div><div class="who"><div class="name">Ayşe<time>14:32</time></div><div class="last">Akşam dokuzda limanda buluşalım.</div></div></div>
+      <div class="item"><div class="av group">K</div><div class="who"><div class="name">Kitap kulübü<time>13:05</time></div><div class="last">Mehmet: Bu ay Tutunamayanlar.</div></div><span class="badge">3</span></div>
+      <div class="item"><div class="av">M</div><div class="who"><div class="name">Mehmet<time>Dün</time></div><div class="last">Sesli mesaj · 0:24</div></div></div>
+      <div class="item"><div class="av" style="opacity:.55">E</div><div class="who"><div class="name">Elif<time>Pzt</time></div><div class="last">Tek gösterimlik fotoğraf açıldı</div></div></div>
+    </aside>
+    <section class="chat">
+      <div class="head"><div class="av">A</div><div><div class="t">Ayşe</div><div class="s">Çevrimiçi · mesajlar 1 günde silinir</div></div><span class="ver"><span class="chk">✓</span>Yüz yüze doğrulandı</span></div>
+      <div class="msgs">
+        <div class="day">Bugün</div>
+        <div class="sys">Ayşe, kaybolan mesajları 1 güne ayarladı</div>
+        <div class="m th">Fotoğrafları aldın mı? Liman tarafı biraz kalabalıktı.<div class="meta">14:20</div></div>
+        <div class="m me"><div class="photo"></div>Aldım, bu çok güzel olmuş. Konum bilgisini sildim.<div class="meta">14:24 <span class="ok">✓✓</span></div></div>
+        <div class="m th"><div class="once"><span class="ring">1</span>Tek gösterimlik fotoğraf · açmak için dokun</div><div class="meta">14:29</div></div>
+        <div class="m th">Akşam dokuzda limanda buluşalım.<div class="meta">14:32</div></div>
+      </div>
+      <div class="compose">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M21 12l-8.5 8.5a5 5 0 01-7-7L14 5a3.5 3.5 0 015 5l-8.5 8.5a2 2 0 01-3-3L15 8"/></svg>
+        <div class="field">Mesaj yaz</div>
+        <svg class="ic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>
+        <div class="send"><svg class="ic" viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2-7z"/></svg></div>
+      </div>
+    </section>
+  </div>
+  <div class="phone"><div class="screen">
+    <div class="lock">
+      <svg class="rosette" id="rosette" viewBox="-150 -150 300 300"><defs><linearGradient id="ink2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7C3AED"/><stop offset=".55" stop-color="#4F46E5"/><stop offset="1" stop-color="#0EA5A4"/></linearGradient></defs></svg>
+      <img class="logo" src="../desktop/ui/logo.svg" alt="PipPop">
+      <h1>PipPop</h1>
+      <div class="serial">PIP-7KQ2-M9XA-4T</div>
+      <div class="pw">Parola</div>
+      <button class="btn green">Kilidi aç</button>
+    </div>
+  </div></div>
+</div>
+<div class="note">
+  <h2>Gravür · koyu tema</h2>
+  Aynı tasarımın gece hâli. Zemin mürekkep mavisine yakın bir koyu; yazılar yumuşak beyaz. Gravür çizgileri simgenin mor → çivit → deniz yeşili renklerinde, koyu zeminde daha parlak duruyor. Düğmeler simgedeki çivit, ✓✓ ve “doğrulandı” işareti açık deniz yeşili. Açılış ekranında simge rozetin tam ortasında.
+  <div class="swatches"><div class="sw" style="background:#15141f"></div><div class="sw" style="background:#1c1b29"></div><div class="sw" style="background:#2a2752"></div><div class="sw" style="background:#5148e0"></div><div class="sw" style="background:#a39df6"></div><div class="sw" style="background:#4cc6c0"></div><div class="sw" style="background:#e9e8f4"></div></div>
+</div>
+<script>
+// Guilloché: overlapping epitrochoid curves, like banknote engraving.
+function curve(R, r, d, scale, rot) {
+  let p = "";
+  for (let i = 0; i <= 1400; i++) {
+    const t = (i / 1400) * Math.PI * 2 * r;
+    const x = ((R + r) * Math.cos(t) - d * Math.cos(((R + r) / r) * t)) * scale;
+    const y = ((R + r) * Math.sin(t) - d * Math.sin(((R + r) / r) * t)) * scale;
+    const c = Math.cos(rot), s = Math.sin(rot);
+    p += (i ? "L" : "M") + (x * c - y * s).toFixed(2) + "," + (x * s + y * c).toFixed(2);
+  }
+  return p;
+}
+const ros = document.getElementById("rosette");
+for (let k = 0; k < 6; k++) ros.insertAdjacentHTML('beforeend', `<path d="${curve(60, 7, 34 - k * 3, 1.25 - k * 0.07, k * 0.09)}"/>`);
+// Band: sine-wave engraving across the sidebar header.
+const band = document.getElementById("band");
+for (let k = 0; k < 18; k++) {
+  let p = "";
+  for (let x = 0; x <= 310; x += 2) {
+    const y = 56 + Math.sin(x / 14 + k * 0.35) * (18 + k) * Math.cos(x / 60 - k * 0.1);
+    p += (x ? "L" : "M") + x + "," + y.toFixed(2);
+  }
+  band.insertAdjacentHTML('beforeend', `<path d="${p}"/>`);
+}
+</script>
+</body>
+</html>
