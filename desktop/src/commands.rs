@@ -945,6 +945,32 @@ pub async fn groups(state: S<'_>) -> R<Vec<GroupInfo>> {
     with_node(&state, |_, node, _| Ok(node.engine.groups())).await
 }
 
+/// Group invitations from people we have not accepted, waiting for an
+/// answer.
+#[tauri::command]
+pub async fn group_invites(state: S<'_>) -> R<Vec<pippop_core::engine::GroupInviteInfo>> {
+    with_node(&state, |_, node, _| Ok(node.engine.group_invites())).await
+}
+
+/// Join (`accept`) or turn down a group invitation.
+#[tauri::command]
+pub async fn answer_group_invite(state: S<'_>, group_id: String, accept: bool) -> R<()> {
+    let events = with_node(&state, |shared, node, sends| {
+        if !accept {
+            node.engine.decline_group_invite(&group_id).map_err(tr)?;
+            return Ok(Vec::new());
+        }
+        let out = node
+            .engine
+            .accept_group_invite(&group_id, unix_now())
+            .map_err(tr)?;
+        Ok(shared.apply_outcome(node, out, sends))
+    })
+    .await?;
+    state.emit_events(&events);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn create_group(state: S<'_>, name: String, members: Vec<String>) -> R<GroupInfo> {
     if name.trim().is_empty() {

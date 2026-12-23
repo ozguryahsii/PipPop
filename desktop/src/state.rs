@@ -1099,6 +1099,12 @@ impl Shared {
                         t("Yeni bağlantı isteği", "New contact request"),
                     ));
                 }
+                Event::GroupInvite(_) => {
+                    out.push((
+                        "PipPop".into(),
+                        t("Yeni grup daveti", "New group invitation"),
+                    ));
+                }
                 _ => {}
             }
         }

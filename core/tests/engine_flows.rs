@@ -13,8 +13,24 @@ fn deliver(to: &mut Engine, packets: &[Packet], now: u64) -> (Vec<Event>, Vec<Pa
     let mut outgoing = Vec::new();
     for p in packets {
         if let Some(out) = to.receive(p, now) {
+            // In these flows everyone says yes to group invitations from
+            // people they have not accepted (that step has its own tests
+            // in security_fixes.rs).
+            let invites: Vec<String> = out
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::GroupInvite(i) => Some(i.group_id.clone()),
+                    _ => None,
+                })
+                .collect();
             events.extend(out.events);
             outgoing.extend(out.outgoing);
+            for g in invites {
+                let joined = to.accept_group_invite(&g, now).unwrap();
+                events.extend(joined.events);
+                outgoing.extend(joined.outgoing);
+            }
         }
     }
     (events, outgoing)

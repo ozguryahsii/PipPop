@@ -252,3 +252,50 @@ fn a_blocked_member_does_not_stop_a_membership_change() {
     let g = bob.groups().into_iter().find(|g| g.id == info.id).unwrap();
     assert_eq!(g.members.len(), 2);
 }
+
+#[test]
+fn a_stranger_cannot_put_us_in_a_group_without_asking() {
+    let mut me = Engine::new();
+    let mut stranger = Engine::new();
+    let mt = stranger.add_contact(&me.my_card(), "", T0).unwrap();
+    let (info, invites) = stranger
+        .create_group("g", std::slice::from_ref(&mt), T0)
+        .unwrap();
+    let (events, _) = deliver(&mut me, &invites, T0);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::GroupInvite(i) if i.group_id == info.id))
+    );
+    assert!(me.groups().is_empty(), "not joined yet");
+    assert_eq!(me.group_invites().len(), 1);
+    // A message sent to the group meanwhile waits too.
+    let (_, packets) = stranger.send_group_text(&info.id, "selam", T0 + 1).unwrap();
+    let (events, _) = deliver(&mut me, &packets, T0 + 1);
+    assert!(texts(&events).is_empty());
+    // Still waiting after a restart; accepting opens the waiting message.
+    let mut me = restart(&me);
+    assert_eq!(me.group_invites().len(), 1);
+    let out = me.accept_group_invite(&info.id, T0 + 2).unwrap();
+    assert!(
+        out.events
+            .iter()
+            .any(|e| matches!(e, Event::GroupJoined(_)))
+    );
+    assert_eq!(texts(&out.events), ["selam"]);
+    assert_eq!(me.groups().len(), 1);
+    assert!(me.group_invites().is_empty());
+}
+
+#[test]
+fn a_declined_invite_leaves_nothing_behind() {
+    let mut me = Engine::new();
+    let mut stranger = Engine::new();
+    let mt = stranger.add_contact(&me.my_card(), "", T0).unwrap();
+    let (info, invites) = stranger.create_group("g", &[mt], T0).unwrap();
+    deliver(&mut me, &invites, T0);
+    me.decline_group_invite(&info.id).unwrap();
+    assert!(me.groups().is_empty());
+    assert!(me.group_invites().is_empty());
+    assert!(me.contacts(T0).is_empty(), "the inviter is forgotten");
+}

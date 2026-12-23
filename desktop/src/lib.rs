@@ -177,6 +177,8 @@ pub fn run() {
             commands::attachment_data,
             commands::save_attachment,
             commands::groups,
+            commands::group_invites,
+            commands::answer_group_invite,
             commands::create_group,
             commands::update_group,
             commands::leave_group,

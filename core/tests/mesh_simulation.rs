@@ -87,8 +87,22 @@ impl World {
             let out = node.router.handle(from as PeerId, msg, now);
             queue.extend(out.send.into_iter().map(|(next, m)| (to, next as usize, m)));
             for p in out.new_packets {
-                if let Some(result) = node.engine.receive(&p, now) {
+                if let Some(mut result) = node.engine.receive(&p, now) {
                     node.opened += 1;
+                    // Everyone says yes to group invitations here.
+                    let invites: Vec<String> = result
+                        .events
+                        .iter()
+                        .filter_map(|e| match e {
+                            Event::GroupInvite(i) => Some(i.group_id.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    for g in invites {
+                        let joined = node.engine.accept_group_invite(&g, now).unwrap();
+                        result.events.extend(joined.events);
+                        result.outgoing.extend(joined.outgoing);
+                    }
                     node.events.extend(result.events);
                     for reply in result.outgoing {
                         let o = node.router.originate(reply, now);

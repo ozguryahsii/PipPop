@@ -534,8 +534,8 @@ $("net-tor").addEventListener("click", () => {
 });
 
 async function refreshSidebar() {
-  [state.contacts, state.groups, state.convs] = await Promise.all([
-    invoke("contacts"), invoke("groups"), invoke("conversations"),
+  [state.contacts, state.groups, state.convs, state.invites] = await Promise.all([
+    invoke("contacts"), invoke("groups"), invoke("conversations"), invoke("group_invites").catch(() => []),
   ]);
   renderRequests();
   renderConversations();
@@ -560,6 +560,25 @@ function renderRequests() {
           el("button", { cls: "primary", text: L("Kabul et"), onclick: () => contactAction(c.token, "accept") }),
           el("button", { text: L("Aç"), onclick: () => openConversation({ Direct: c.token }) }),
           el("button", { cls: "danger", text: L("Engelle"), onclick: () => contactAction(c.token, "block") }),
+        ),
+      ),
+    );
+  }
+  // Group invitations from people we have not accepted wait here.
+  for (const g of state.invites || []) {
+    const answer = async (accept) => {
+      await call("answer_group_invite", { groupId: g.group_id, accept }).catch(() => {});
+      await refreshSidebar();
+    };
+    box.append(
+      el("div", { cls: "request" },
+        el("strong", { text: L("Grup daveti: \"{name}\"", { name: g.name }) }),
+        el("span", { cls: "muted small", text: L("Davet eden (kişilerinde değil):") }),
+        el("span", { cls: "mono muted", text: g.from }),
+        el("span", { cls: "muted small", text: L("{n} üye. Katılırsan üyeler seni görür ve sana yazabilir.", { n: g.members }) }),
+        el("div", { cls: "row" },
+          el("button", { cls: "primary", text: L("Katıl"), onclick: () => answer(true) }),
+          el("button", { cls: "danger", text: L("Reddet"), onclick: () => answer(false) }),
         ),
       ),
     );
@@ -1997,6 +2016,9 @@ async function onEvent(e) {
       break;
     case "contact_request":
       toast(L("Yeni kişi isteği geldi."));
+      break;
+    case "group_invite":
+      toast(L("Yeni grup daveti geldi."));
       break;
     case "group_joined":
       toast(L("\"{name}\" grubuna eklendin.", { name: e.name }));

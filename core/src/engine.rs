@@ -45,6 +45,9 @@ const MAX_GROUPS: usize = 200;
 const MAX_GROUP_ONLY_CONTACTS: usize = 2000;
 /// Group keys kept per member and group (older ones are dropped).
 const MAX_INBOUND_SESSIONS_PER_MEMBER: usize = 4;
+/// Group invitations from people we have not accepted wait for an answer;
+/// at most this many (the oldest goes).
+const MAX_GROUP_INVITES: usize = 20;
 /// New encrypted sessions others may open with us per day: per contact,
 /// and from strangers all together. Each one takes a place in the replay
 /// memory; these limits keep anyone from flushing it quickly.
@@ -115,6 +118,24 @@ pub struct GroupInfo {
     pub admin: Token,
     pub members: Vec<Token>,
     pub i_am_admin: bool,
+}
+
+/// A group invitation waiting for our answer.
+#[derive(Clone, Debug, Serialize)]
+pub struct GroupInviteInfo {
+    pub group_id: String,
+    pub name: String,
+    /// Who invited us (the group's admin).
+    pub from: Token,
+    pub members: usize,
+    pub at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct GroupInvite {
+    state: GroupState,
+    from: Token,
+    at: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,6 +254,9 @@ pub enum Event {
     },
     GroupJoined(GroupInfo),
     GroupUpdated(GroupInfo),
+    /// Someone we have not accepted wants to add us to a group: it waits
+    /// for [`Engine::accept_group_invite`] or [`Engine::decline_group_invite`].
+    GroupInvite(GroupInviteInfo),
     /// The admin removed us.
     GroupRemoved {
         group_id: String,
@@ -473,6 +497,8 @@ pub struct Engine {
     /// from strangers (not saved).
     session_budget: HashMap<[u8; 32], (u64, u32)>,
     stranger_budget: (u64, u32),
+    /// Invitations from people we have not accepted, by group.
+    group_invites: BTreeMap<GroupId, GroupInvite>,
 }
 
 /// One message on its way to one recipient.
@@ -531,6 +557,7 @@ impl Engine {
             evicted_requests: HashSet::new(),
             session_budget: HashMap::new(),
             stranger_budget: (0, 0),
+            group_invites: BTreeMap::new(),
         }
     }
 
@@ -2503,6 +2530,7 @@ impl Engine {
             return;
         }
         if !state.is_member(&me) {
+            self.group_invites.remove(&gid);
             if self.groups.remove(&gid).is_some() {
                 self.forget_unused_group_contacts();
                 out.events.push(Event::GroupRemoved {
@@ -2511,6 +2539,103 @@ impl Engine {
             }
             return;
         }
+        // Someone we have not accepted cannot put us in a group on their
+        // own: the invitation waits for our answer.
+        let inviter = self.token_of(&from).expect("checked above");
+        let accepted = self
+            .contacts
+            .get(&inviter)
+            .is_some_and(|c| c.status == ContactStatus::Accepted);
+        if !self.groups.contains_key(&gid) && !accepted {
+            if let Some(old) = self.group_invites.get(&gid)
+                && (old.state.admin != state.admin || old.state.revision >= state.revision)
+            {
+                return;
+            }
+            let fresh = !self.group_invites.contains_key(&gid);
+            if fresh && self.group_invites.len() >= MAX_GROUP_INVITES {
+                let oldest = self
+                    .group_invites
+                    .iter()
+                    .min_by_key(|(_, i)| i.at)
+                    .map(|(g, _)| *g);
+                if let Some(g) = oldest {
+                    self.group_invites.remove(&g);
+                }
+            }
+            let invite = GroupInvite {
+                state,
+                from: inviter,
+                at: now,
+            };
+            let info = self.invite_info(&invite);
+            self.group_invites.insert(gid, invite);
+            if fresh {
+                out.events.push(Event::GroupInvite(info));
+            }
+            return;
+        }
+        self.join_group_state(state, now, out);
+    }
+
+    fn invite_info(&self, i: &GroupInvite) -> GroupInviteInfo {
+        GroupInviteInfo {
+            group_id: hex(&i.state.id),
+            name: i.state.name.clone(),
+            from: i.from.clone(),
+            members: i.state.members.len(),
+            at: i.at,
+        }
+    }
+
+    /// Group invitations waiting for our answer, newest first.
+    pub fn group_invites(&self) -> Vec<GroupInviteInfo> {
+        let mut v: Vec<_> = self
+            .group_invites
+            .values()
+            .map(|i| self.invite_info(i))
+            .collect();
+        v.sort_by_key(|i| std::cmp::Reverse(i.at));
+        v
+    }
+
+    /// Join a group we were invited to. The messages that arrived for it
+    /// meanwhile are opened now (they are in the returned outcome).
+    pub fn accept_group_invite(&mut self, group_id: &str, now: u64) -> Result<Outcome> {
+        let gid = from_hex::<16>(group_id)?;
+        let invite = self.group_invites.remove(&gid).ok_or(Error::UnknownGroup)?;
+        let mut out = Outcome::default();
+        if self.groups.len() >= MAX_GROUPS {
+            return Ok(out);
+        }
+        self.join_group_state(invite.state, now, &mut out);
+        self.retry_pending(now, &mut out);
+        Ok(out)
+    }
+
+    /// Say no to a group invitation (the inviter is not told).
+    pub fn decline_group_invite(&mut self, group_id: &str) -> Result<()> {
+        let gid = from_hex::<16>(group_id)?;
+        self.group_invites.remove(&gid).ok_or(Error::UnknownGroup)?;
+        // Messages that were waiting for this group go too.
+        self.pending.retain(|p| match p {
+            Pending::Inner {
+                inner: Inner::Group { group_id, .. },
+                ..
+            } => *group_id != gid,
+            Pending::Payload {
+                body: DirectBody::GroupKey { group_id, .. },
+                ..
+            } => *group_id != gid,
+            _ => true,
+        });
+        self.forget_unused_group_contacts();
+        Ok(())
+    }
+
+    fn join_group_state(&mut self, state: GroupState, now: u64, out: &mut Outcome) {
+        let gid = state.id;
+        let me = self.my_identity_key();
         for card in &state.members {
             if card.identity_key == me {
                 continue;
@@ -2869,6 +2994,7 @@ impl Engine {
                 .collect(),
             orphan_chunks: self.orphan_chunks.iter().map(|(c, _)| c.clone()).collect(),
             pending: self.pending.clone(),
+            group_invites: self.group_invites.values().cloned().collect(),
             settings: self.settings,
             outbox: self.outbox.clone(),
             acks: self
@@ -2955,6 +3081,9 @@ impl Engine {
             .map(|c| (c, loaded))
             .collect();
         engine.pending = state.pending;
+        for i in state.group_invites {
+            engine.group_invites.insert(i.state.id, i);
+        }
         engine.settings = state.settings;
         for (p, t, m) in state.acks {
             engine.acks.insert(p, (t, m));
@@ -3042,6 +3171,8 @@ struct EngineState {
     used_prekeys: Vec<[u8; 32]>,
     #[serde(default)]
     buried: Vec<String>,
+    #[serde(default)]
+    group_invites: Vec<GroupInvite>,
 }
 
 #[derive(Serialize, Deserialize)]

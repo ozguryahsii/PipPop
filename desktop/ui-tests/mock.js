@@ -31,7 +31,13 @@
       { token: A, nickname: "Ayşe", status: "Accepted", card: "", presence: "online", verified: true },
       { token: B, nickname: "Mehmet", status: "Accepted", card: "", presence: "offline", verified: false },
     ],
-    groups: () => [],
+    groups: () => (window.__joined ? [{ id: "ab12", name: "Kamp", admin: "PIP-EEEE-FFFF", members: ["PIP-EEEE-FFFF", "PIP-ME"], i_am_admin: false }] : []),
+    group_invites: () => (window.__invite && !window.__joined ? [{ group_id: "ab12", name: "Kamp", from: "PIP-EEEE-FFFF", members: 2, at: now }] : []),
+    answer_group_invite: (a) => {
+      if (a.accept) window.__joined = true;
+      else window.__invite = false;
+      return null;
+    },
     conversations: () => convs,
     messages: () => msgs,
     receipts_enabled: () => true,

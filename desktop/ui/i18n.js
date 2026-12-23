@@ -295,6 +295,12 @@ const EN = {
   "Karşı taraf ekranı telefonla fotoğraflayabilir veya mesajı başka yere yazabilir. Kime güvendiğine dikkat et.": "The other person can photograph the screen with a phone or copy a message elsewhere. Be careful whom you trust.",
 
   // live events
+  "Grup daveti: \"{name}\"": "Group invitation: \"{name}\"",
+  "Davet eden (kişilerinde değil):": "Invited by (not in your contacts):",
+  "{n} üye. Katılırsan üyeler seni görür ve sana yazabilir.": "{n} members. If you join, the members see you and can write to you.",
+  "Katıl": "Join",
+  "Reddet": "Decline",
+  "Yeni grup daveti geldi.": "New group invitation.",
   "Yeni kişi isteği geldi.": "New contact request.",
   "\"{name}\" grubuna eklendin.": "You were added to \"{name}\".",
   "Bir gruptan çıkarıldın.": "You were removed from a group.",

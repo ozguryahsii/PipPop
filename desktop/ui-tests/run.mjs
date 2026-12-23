@@ -217,6 +217,17 @@ test("the archive opens only with the account password", DESKTOP, async ({ page 
   assert(!(await page.evaluate(() => state.archiveOpen)), "the archive stayed open after leaving it");
 });
 
+test("a group invitation from a stranger waits for Join or Decline", DESKTOP, async ({ page }) => {
+  await page.evaluate(() => { window.__invite = true; return refreshSidebar(); });
+  await page.waitForSelector("#requests .request");
+  const text = await page.evaluate(() => document.querySelector("#requests .request").textContent);
+  assert(text.includes("Kamp") && text.includes("PIP-EEEE-FFFF"), "the invitation card is incomplete: " + text);
+  await page.click("#requests .request button.primary");
+  await page.waitForFunction(() => !document.querySelector("#requests .request"));
+  assert((await calls(page, "answer_group_invite")) === 1, "the answer was not sent");
+  assert(await page.evaluate(() => state.groups.length === 1), "the group was not joined");
+});
+
 test("an archived chat opens from the archive", DESKTOP, async ({ page }) => {
   await askArchive(page, "pw");
   await page.waitForSelector("#set-pane ul.archived li");
