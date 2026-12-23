@@ -100,7 +100,7 @@
           </label>
           <button id="chat-menu-btn" class="icon" title="Seçenekler" data-t-title="Seçenekler"></button>
         </header>
-        <div id="messages"></div>
+        <div id="messages" role="log" aria-live="polite"></div>
         <form id="composer">
           <button type="button" id="attach-btn" class="icon" title="Fotoğraf veya dosya gönder" data-t-title="Fotoğraf veya dosya gönder"></button>
           <button type="button" id="loc-btn" class="icon" title="Konum gönder" data-t-title="Konum gönder"></button>
@@ -130,7 +130,7 @@
 
   <!-- Modal -->
   <div id="modal" class="modal hidden">
-    <div class="modal-card">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <header><h3 id="modal-title" class="serif"></h3><button id="modal-close" class="icon" title="Kapat" data-t-title="Kapat"></button></header>
       <div id="modal-body"></div>
     </div>

@@ -1,0 +1,212 @@
+// UI tests: the real page (desktop/ui) in a headless browser, with a fake
+// Tauri back end (mock.js). Run: node desktop/ui-tests/run.mjs
+// Needs Playwright with Chromium (CI installs them; see core.yml).
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright");
+const here = path.dirname(fileURLToPath(import.meta.url));
+const page_url = "file://" + path.resolve(here, "../ui/index.html");
+const mock = readFileSync(path.join(here, "mock.js"), "utf8");
+
+const DESKTOP = { viewport: { width: 1100, height: 720 } };
+const PHONE = {
+  viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true,
+  userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15",
+};
+
+const tests = [];
+const test = (name, device, fn) => tests.push({ name, device, fn });
+function assert(ok, what) {
+  if (!ok) throw new Error(what);
+}
+
+async function open(browser, device) {
+  const ctx = await browser.newContext(device);
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await ctx.addInitScript(mock);
+  await page.goto(page_url);
+  await page.waitForFunction(() => document.querySelectorAll("#conv-list li").length > 0);
+  return { ctx, page, errors };
+}
+const calls = (page, cmd) => page.evaluate((c) => window.__calls.filter((x) => x[0] === c).length, cmd);
+const openChat = async (page) => {
+  await page.click("#conv-list li");
+  await page.waitForSelector("#messages .msg");
+};
+
+// ───────────────────────────── basics ─────────────────────────────
+
+for (const [label, device] of [["computer", DESKTOP], ["phone", PHONE]]) {
+  test(`starts without errors (${label})`, device, async ({ page }) => {
+    await openChat(page);
+    await page.evaluate(() => openSettings("privacy"));
+  });
+}
+
+test("computer: Enter sends, Shift+Enter starts a new line", DESKTOP, async ({ page }) => {
+  await openChat(page);
+  await page.fill("#text", "a");
+  await page.keyboard.press("Shift+Enter");
+  assert((await page.inputValue("#text")).includes("\n"), "Shift+Enter did not add a line");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.getElementById("text").value === "");
+  assert((await calls(page, "send_text")) === 1, "Enter did not send");
+});
+
+test("phone: Enter starts a new line and does not send", PHONE, async ({ page }) => {
+  await openChat(page);
+  await page.fill("#text", "a");
+  await page.focus("#text");
+  await page.keyboard.press("Enter");
+  assert((await page.inputValue("#text")) === "a\n", "Enter did not add a line");
+  assert((await calls(page, "send_text")) === 0, "Enter sent the message");
+});
+
+// The QR scanner's own Cancel button must be visible and work (0.7.0 hid it).
+test("phone: the QR scanner shows Cancel, and Cancel ends the scan", PHONE, async ({ page }) => {
+  const done = page.evaluate(() => scanQr());
+  const cancel = page.locator("#scan-ui button");
+  await cancel.waitFor({ state: "visible" });
+  await cancel.click();
+  assert((await done) === null, "the scan did not end");
+  assert((await page.locator("#scan-ui").count()) === 0, "the scanner stayed on screen");
+  assert(!(await page.evaluate(() => document.documentElement.classList.contains("scanning"))), "the page stayed see-through");
+});
+
+test("phone: a long press opens the chat menu without selecting text", PHONE, async ({ page }) => {
+  const box = await page.locator("#conv-list li").first().boundingBox();
+  const at = { x: box.x + 40, y: box.y + box.height / 2 };
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+  await page.waitForTimeout(700);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await page.locator("#modal .sheet").waitFor({ state: "visible" });
+  assert((await page.evaluate(() => String(window.getSelection()))) === "", "text got selected");
+});
+
+// ─────────────────────────── accessibility ───────────────────────────
+
+const visibleButtonsWithoutName = (page) => page.evaluate(() =>
+  [...document.querySelectorAll("button")]
+    .filter((b) => b.offsetParent !== null)
+    .filter((b) => !(b.getAttribute("aria-label") || "").trim() && !b.textContent.trim())
+    .map((b) => b.id || b.className || b.outerHTML.slice(0, 60)));
+
+test("every visible button has a name a screen reader can read", DESKTOP, async ({ page }) => {
+  await openChat(page);
+  const missing = await visibleButtonsWithoutName(page);
+  assert(missing.length === 0, "buttons without a name: " + missing.join(", "));
+});
+
+test("the dialog is announced, holds the focus, and gives it back", DESKTOP, async ({ page }) => {
+  await page.focus("#settings-btn");
+  await page.click("#add-contact-btn");
+  const dlg = page.locator("#modal [role=dialog]");
+  assert((await dlg.count()) === 1, "no role=dialog");
+  assert((await dlg.getAttribute("aria-modal")) === "true", "not aria-modal");
+  assert(await page.evaluate(() => document.getElementById("modal").contains(document.activeElement)), "focus did not move into the dialog");
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press("Tab");
+    assert(await page.evaluate(() => document.getElementById("modal").contains(document.activeElement)), "Tab left the dialog");
+  }
+  await page.keyboard.press("Escape");
+  assert(await page.evaluate(() => document.activeElement && document.activeElement.id === "add-contact-btn"), "focus did not come back");
+});
+
+test("chats can be opened, and their menu shown, with the keyboard", DESKTOP, async ({ page }) => {
+  const item = page.locator("#conv-list li").first();
+  await item.focus();
+  assert(await item.evaluate((n) => n === document.activeElement), "the chat cannot take the focus");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector("#messages .msg");
+  await item.focus();
+  await page.keyboard.press("Shift+F10");
+  await page.locator("#modal .sheet").waitFor({ state: "visible" });
+});
+
+test("new messages are announced", DESKTOP, async ({ page }) => {
+  assert((await page.getAttribute("#messages", "aria-live")) === "polite", "#messages is not a live region");
+});
+
+test("keyboard focus is visible", DESKTOP, async ({ page }) => {
+  await page.focus("#settings-btn");
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  const outline = await page.evaluate(() => {
+    const s = getComputedStyle(document.activeElement);
+    return s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0;
+  });
+  assert(outline, "no outline on the focused element");
+});
+
+test("phone: buttons are at least 44 px to tap", PHONE, async ({ page }) => {
+  await openChat(page);
+  const small = await page.evaluate(() =>
+    [...document.querySelectorAll("#chat-view button, #sidebar button.icon")]
+      .filter((b) => b.offsetParent !== null)
+      .map((b) => [b.id || b.className, b.getBoundingClientRect()])
+      .filter(([, r]) => r.width < 44 || r.height < 44)
+      .map(([n, r]) => `${n} ${Math.round(r.width)}×${Math.round(r.height)}`));
+  assert(small.length === 0, "too small: " + small.join(", "));
+});
+
+test("presence is said in words, not only by colour", DESKTOP, async ({ page }) => {
+  const named = await page.evaluate(() =>
+    [...document.querySelectorAll("#conv-list .dot")].every((d) => (d.getAttribute("aria-label") || d.title || "").trim()));
+  assert(named, "a presence dot has no words");
+});
+
+// ───────────────────────────── chat view ─────────────────────────────
+
+test("messages are grouped by day", DESKTOP, async ({ page }) => {
+  await openChat(page);
+  const seps = await page.$$eval("#messages .day-sep", (l) => l.map((x) => x.textContent.trim()));
+  assert(seps.length === 3, "expected 3 day separators, got " + JSON.stringify(seps));
+  assert(seps[1] === "Dün" && seps[2] === "Bugün", "wrong labels: " + JSON.stringify(seps));
+});
+
+test("a voice message has a player with a progress bar", DESKTOP, async ({ page }) => {
+  await openChat(page);
+  const player = page.locator("#messages .voice").first();
+  assert((await player.locator("button[aria-label]").count()) === 1, "no labelled play button");
+  assert((await player.locator("input[type=range]").count()) === 1, "no progress bar");
+  assert((await player.locator(".voice-time").textContent()).includes("0:07"), "no duration");
+});
+
+test("phone: the settings tabs all fit on screen", PHONE, async ({ page }) => {
+  await page.evaluate(() => openSettings("privacy"));
+  const fits = await page.evaluate(() => {
+    const nav = document.getElementById("set-links");
+    return nav.scrollWidth <= nav.clientWidth + 1;
+  });
+  assert(fits, "the tab bar scrolls sideways");
+});
+
+// ───────────────────────────── runner ─────────────────────────────
+
+const only = process.argv[2];
+const browser = await chromium.launch();
+let failed = 0;
+for (const t of tests) {
+  if (only && !t.name.includes(only)) continue;
+  const env = await open(browser, t.device);
+  try {
+    await t.fn(env);
+    assert(env.errors.length === 0, "page errors: " + env.errors.join(" | "));
+    console.log("ok    " + t.name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL  " + t.name + "\n      " + String(e.message).split("\n")[0]);
+  } finally {
+    await env.ctx.close();
+  }
+}
+await browser.close();
+console.log(failed ? `\n${failed} failed` : "\nall passed");
+process.exit(failed ? 1 : 0);

@@ -90,6 +90,7 @@ function el(tag, opts = {}, ...children) {
   if (opts.cls) e.className = opts.cls;
   if (opts.text !== undefined) e.textContent = opts.text;
   if (opts.title) e.title = opts.title;
+  if (opts.label) e.setAttribute("aria-label", opts.label);
   if (opts.onclick) e.addEventListener("click", opts.onclick);
   for (const c of children) if (c) e.append(c);
   return e;
@@ -161,6 +162,7 @@ function setLang(lang) {
   for (const e of document.querySelectorAll("[data-t]")) e.textContent = L(e.dataset.t);
   for (const e of document.querySelectorAll("[data-t-ph]")) e.placeholder = L(e.dataset.tPh);
   for (const e of document.querySelectorAll("[data-t-title]")) e.title = L(e.dataset.tTitle);
+  labelIconButtons();
   if (state.net) renderNet(state.net);
   if (!$("main").classList.contains("hidden") || !$("settings").classList.contains("hidden")) {
     refreshSidebar().catch(() => {});
@@ -173,6 +175,11 @@ async function initLang(lang) {
     await invoke("set_lang", { lang }).catch(() => {});
   }
   if (lang !== LANG || document.documentElement.lang !== lang) setLang(lang);
+  else labelIconButtons();
+}
+// Icon-only buttons: screen readers read the title as the button's name.
+function labelIconButtons() {
+  for (const e of document.querySelectorAll("button[data-t-title]")) e.setAttribute("aria-label", e.title);
 }
 
 function initials(name) {
@@ -465,7 +472,11 @@ function presenceOf(token) {
 }
 function dot(presence) {
   const d = el("span", { cls: "dot" + (presence ? ` ${presence}` : "") });
-  if (presence) d.title = L(PRESENCE_TEXT[presence]);
+  if (presence) {
+    d.title = L(PRESENCE_TEXT[presence]);
+    d.setAttribute("role", "img");
+    d.setAttribute("aria-label", d.title);
+  }
   return d;
 }
 function avatar(conv, title) {
@@ -629,6 +640,19 @@ function onPress(node, onClick, onMenu) {
     ev.preventDefault();
     if (!fired) onMenu();
   });
+  // Keyboard: Tab reaches it, Enter or Space opens it, the menu key or
+  // Shift+F10 shows its menu.
+  node.tabIndex = 0;
+  node.addEventListener("keydown", (ev) => {
+    if (ev.target !== node) return;
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      onClick();
+    } else if (ev.key === "ContextMenu" || (ev.key === "F10" && ev.shiftKey)) {
+      ev.preventDefault();
+      onMenu();
+    }
+  });
 }
 
 function convMenu(s) {
@@ -679,8 +703,7 @@ async function openConversation(conv) {
   renderChatHeader();
   const msgs = await call("messages", { conversation: conv });
   const box = $("messages");
-  box.replaceChildren();
-  for (const m of msgs) box.append(renderMessage(m));
+  renderMessages(msgs);
   box.scrollTop = box.scrollHeight;
   // Phones: the keyboard opens only when the text field is tapped.
   if (!TOUCH) $("text").focus();
@@ -704,7 +727,9 @@ function renderChatHeader() {
     const v = isVerified(conv.Direct);
     $("chat-badge").replaceChildren(v ? badge() : "");
     $("chat-avatar").replaceWith(Object.assign(avatar(conv, name), { id: "chat-avatar" }));
-    $("chat-sub").textContent = [p ? L(PRESENCE_TEXT[p]) : null, v ? L("doğrulandı") : L("doğrulanmadı"), conv.Direct].filter(Boolean).join(" · ");
+    // The token is long: it stays in the tooltip and in the chat menu.
+    $("chat-sub").textContent = [p ? L(PRESENCE_TEXT[p]) : null, v ? L("doğrulandı") : L("doğrulanmadı")].filter(Boolean).join(" · ");
+    $("chat-sub").title = conv.Direct;
   } else {
     const g = state.groups.find((x) => x.id === conv.Group);
     $("chat-name").textContent = g ? g.name : L("Grup");
@@ -730,7 +755,7 @@ function renderMessage(m) {
   if (geo) box.append(renderLocation(geo));
   else if (c.Text !== undefined) box.append(document.createTextNode(c.Text));
   if (c.Attachment) box.append(renderAttachment(m, c.Attachment));
-  const meta = [fmtTime(m.sent_at)];
+  const meta = [new Date(m.sent_at * 1000).toLocaleTimeString(LOCALE(), { hour: "2-digit", minute: "2-digit" })];
   if (!m.from) meta.push(m.status === "Delivered" ? "✓✓" : "✓");
   const metaEl = el("div", { cls: "meta", text: meta.join(" · ") });
   if (state.progress[m.id]) metaEl.textContent += ` · ${state.progress[m.id]}`;
@@ -839,18 +864,59 @@ function renderVoice(m, a) {
     wrap.append(icon("mic", 16), el("span", { text: L("Sesli mesaj · iniyor…") }));
     return wrap;
   }
-  const play = el("button", { cls: "voice-btn" }, icon("play", 14), el("span", { text: L("Sesli mesaj · {d}", { d: dur }) }));
-  play.addEventListener("click", async () => {
+  // Play/pause, a bar to follow and move through the message, the time.
+  const fmt = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+  const play = el("button", { cls: "voice-play", label: L("Sesli mesajı oynat") }, icon("play", 16));
+  const bar = el("input", { cls: "voice-bar", label: L("Sesli mesajda konum") });
+  bar.type = "range";
+  bar.min = "0";
+  bar.max = String(secs);
+  bar.step = "any";
+  bar.value = "0";
+  const time = el("span", { cls: "voice-time", text: `0:00 / ${dur}` });
+  let audio = null;
+  const setPlaying = (on) => {
+    play.replaceChildren(icon(on ? "pause" : "play", 16));
+    play.setAttribute("aria-label", on ? L("Duraklat") : L("Sesli mesajı oynat"));
+  };
+  async function load() {
+    if (audio) return audio;
     const b64 = await invoke("attachment_data", { attachmentId: a.attachment_id }).catch(() => null);
-    if (!b64) return toast(L("Ses dosyası bulunamadı."));
-    const url = URL.createObjectURL(new Blob([base64ToBytes(b64)], { type: a.mime }));
-    const audio = el("audio");
-    audio.controls = true;
-    audio.src = url;
-    play.replaceWith(audio);
-    audio.play().catch(() => {});
+    if (!b64) {
+      toast(L("Ses dosyası bulunamadı."));
+      return null;
+    }
+    audio = new Audio(URL.createObjectURL(new Blob([base64ToBytes(b64)], { type: a.mime })));
+    audio.addEventListener("loadedmetadata", () => {
+      if (Number.isFinite(audio.duration)) bar.max = String(audio.duration);
+    });
+    audio.addEventListener("timeupdate", () => {
+      bar.value = String(audio.currentTime);
+      time.textContent = `${fmt(audio.currentTime)} / ${dur}`;
+    });
+    audio.addEventListener("ended", () => {
+      setPlaying(false);
+      bar.value = "0";
+      time.textContent = `0:00 / ${dur}`;
+    });
+    return audio;
+  }
+  play.addEventListener("click", async () => {
+    const au = await load();
+    if (!au) return;
+    if (au.paused) {
+      au.play().catch(() => {});
+      setPlaying(true);
+    } else {
+      au.pause();
+      setPlaying(false);
+    }
   });
-  wrap.append(play);
+  bar.addEventListener("input", async () => {
+    const au = await load();
+    if (au) au.currentTime = Number(bar.value);
+  });
+  wrap.append(play, bar, time);
   return wrap;
 }
 
@@ -888,14 +954,52 @@ async function reloadMessages() {
   if (!msgs || !same(conv, state.current)) return;
   const box = $("messages");
   const top = box.scrollTop;
-  box.replaceChildren(...msgs.map(renderMessage));
+  renderMessages(msgs);
   box.scrollTop = top;
+}
+
+// Messages are grouped by day: "Bugün", "Dün", then the date.
+const dayKey = (secs) => new Date(secs * 1000).toDateString();
+function dayLabel(secs) {
+  const d = new Date(secs * 1000);
+  const now = new Date();
+  const y = new Date(now);
+  y.setDate(now.getDate() - 1);
+  if (d.toDateString() === now.toDateString()) return L("Bugün");
+  if (d.toDateString() === y.toDateString()) return L("Dün");
+  const opts = { day: "numeric", month: "long" };
+  if (d.getFullYear() !== now.getFullYear()) opts.year = "numeric";
+  return d.toLocaleDateString(LOCALE(), opts);
+}
+function daySep(secs) {
+  const sep = el("div", { cls: "day-sep" }, el("span", { text: dayLabel(secs) }));
+  sep.dataset.day = dayKey(secs);
+  return sep;
+}
+function renderMessages(msgs) {
+  const out = [];
+  let day = null;
+  for (const m of msgs) {
+    if (dayKey(m.sent_at) !== day) {
+      day = dayKey(m.sent_at);
+      out.push(daySep(m.sent_at));
+    }
+    out.push(renderMessage(m));
+  }
+  const box = $("messages");
+  // The history is not read out as "new" when a chat opens.
+  box.setAttribute("aria-busy", "true");
+  box.replaceChildren(...out);
+  box.removeAttribute("aria-busy");
 }
 
 function appendMessage(m) {
   if (!same(m.conversation, state.current)) return;
   const box = $("messages");
   const near = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+  const seps = box.querySelectorAll(".day-sep");
+  const lastSep = seps[seps.length - 1];
+  if (!lastSep || lastSep.dataset.day !== dayKey(m.sent_at)) box.append(daySep(m.sent_at));
   box.append(renderMessage(m));
   if (near || !m.from) box.scrollTop = box.scrollHeight;
 }
@@ -1123,19 +1227,54 @@ $("timer-select").addEventListener("change", async (ev) => {
 
 // ─────────────────────────────── modals ───────────────────────────────
 
+// The element that had the focus before the dialog opened gets it back.
+let modalOpener = null;
+const FOCUSABLE = "button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])";
+function modalFocusables() {
+  return [...$("modal").querySelectorAll(FOCUSABLE)].filter((e) => !e.disabled && e.offsetParent !== null);
+}
 function showModal(title, ...content) {
   if (modalClosed) closeModal();
+  const wasOpen = !$("modal").classList.contains("hidden");
+  if (!wasOpen) modalOpener = document.activeElement;
   $("modal-title").textContent = title;
   $("modal-body").replaceChildren(...content);
   $("modal").classList.remove("hidden");
+  // Keyboard users land inside the dialog (phones: no keyboard pops up).
+  if (!TOUCH) {
+    const first = modalFocusables().find((e) => e.id !== "modal-close") || $("modal-close");
+    first.focus();
+  }
 }
 let modalClosed = null;
 function closeModal() {
+  const wasOpen = !$("modal").classList.contains("hidden");
   $("modal").classList.add("hidden");
   const f = modalClosed;
   modalClosed = null;
   if (f) f();
+  if (wasOpen && $("modal").classList.contains("hidden") && modalOpener && document.contains(modalOpener)) {
+    modalOpener.focus();
+  }
+  if ($("modal").classList.contains("hidden")) modalOpener = null;
 }
+// Tab and Shift+Tab stay inside an open dialog.
+document.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Tab" || $("modal").classList.contains("hidden")) return;
+  const list = modalFocusables();
+  if (!list.length) return;
+  const first = list[0], last = list[list.length - 1];
+  if (!$("modal").contains(document.activeElement)) {
+    ev.preventDefault();
+    first.focus();
+  } else if (ev.shiftKey && document.activeElement === first) {
+    ev.preventDefault();
+    last.focus();
+  } else if (!ev.shiftKey && document.activeElement === last) {
+    ev.preventDefault();
+    first.focus();
+  }
+});
 // Run `f` once when the current modal closes (any way it closes).
 function onModalClose(f) {
   modalClosed = f;
@@ -1441,7 +1580,7 @@ async function saveSecurity(patch) {
 
 const PANES = {
   privacy: ({ st, receipts }) => [
-    ...head(L("Gizlilik"), L("Kişilerinin senin hakkında ne gördüğü.")),
+    ...head(L("Gizlilik"), L("Bildirimler, okundu bilgisi, sesin ve arşivlenmiş sohbetler.")),
     group(
       row(L("Bildirimler"), L("Mesajın kendisi hiçbir zaman gösterilmez; bildirim kilit ekranında da okunabilir."),
         choice([["generic", L("Yalnızca \"Yeni mesaj\"")], ["sender", L("Gönderenin adıyla")], ["off", L("Kapalı")]],

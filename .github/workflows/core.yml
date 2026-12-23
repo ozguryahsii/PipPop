@@ -30,6 +30,26 @@ jobs:
       - name: Mesh simulation (release)
         run: cargo test -p pippop-core --release --test mesh_simulation -- --nocapture
 
+  # The real page (desktop/ui) in a headless browser with a fake back end:
+  # buttons work, dialogs and lists can be used with the keyboard and a
+  # screen reader, phone layout (desktop/ui-tests/run.mjs).
+  ui:
+    name: UI tests (headless browser)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Install Playwright and Chromium
+        working-directory: desktop/ui-tests
+        run: |
+          npm init -y > /dev/null
+          npm install --no-save --no-audit --no-fund playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - name: Run UI tests
+        run: node desktop/ui-tests/run.mjs
+
   audit:
     name: Known vulnerabilities (cargo audit)
     runs-on: ubuntu-latest
