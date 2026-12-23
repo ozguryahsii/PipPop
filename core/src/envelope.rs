@@ -100,8 +100,12 @@ pub struct Packet {
 impl Packet {
     pub fn new(body: Vec<u8>, now: u64, ttl_secs: u64) -> Self {
         let ttl = ttl_secs.min(MAX_TTL_SECS);
-        let expires_at = (now + ttl).div_ceil(3600) * 3600;
-        let expires_at = expires_at.min(now + MAX_TTL_SECS);
+        // Always on a whole hour, so it does not reveal the second of
+        // sending: rounded down, unless that would already be the past.
+        let mut expires_at = (now + ttl) / 3600 * 3600;
+        if expires_at <= now {
+            expires_at = (now + ttl).div_ceil(3600) * 3600;
+        }
         let id = Self::compute_id(&body);
         let bits = pow_difficulty(body.len());
         let start = u64::from_le_bytes(crate::util::random_array().unwrap_or([0; 8]));
@@ -109,10 +113,13 @@ impl Packet {
         while leading_zero_bits(&pow_hash(&id, expires_at, pow)) < bits {
             pow = pow.wrapping_add(1);
         }
+        // A random start, so a neighbour cannot tell the packets we wrote
+        // (one hop used) from the ones we only pass on.
+        let jitter = crate::util::random_array::<1>().map(|b| b[0] % 16).unwrap_or(0);
         Self {
             id,
             expires_at,
-            hops_left: DEFAULT_HOPS,
+            hops_left: DEFAULT_HOPS - jitter,
             pow,
             body,
         }
@@ -130,8 +137,10 @@ impl Packet {
 
     /// Cheap sanity checks a relay runs before storing or forwarding.
     pub fn is_acceptable(&self, now: u64) -> bool {
-        self.body.len() <= MAX_BODY_LEN
-            && self.body.len() > 1 + ENCAPPED_LEN + AEAD_TAG_LEN
+        // Every honest body is one of the padded sizes.
+        PAD_BUCKETS
+            .iter()
+            .any(|b| self.body.len() == 1 + ENCAPPED_LEN + b + AEAD_TAG_LEN)
             && self.expires_at > now
             && self.expires_at <= now + MAX_TTL_SECS + 3600
             && self.has_valid_pow()
@@ -265,6 +274,33 @@ mod tests {
             <<InboxKem as Kem>::EncappedKey as Serializable>::size(),
             ENCAPPED_LEN
         );
+    }
+
+    #[test]
+    fn expiry_is_on_the_hour_and_hops_vary() {
+        let bob = Identity::generate();
+        let now = 1_800_000_123;
+        let mut hops = std::collections::HashSet::new();
+        for _ in 0..40 {
+            let p = Packet::new(seal(bob.inbox_public(), b"x").unwrap(), now, DEFAULT_TTL_SECS);
+            assert!(p.expires_at.is_multiple_of(3600));
+            assert!(p.is_acceptable(now));
+            assert!(p.hops_left <= DEFAULT_HOPS && p.hops_left > DEFAULT_HOPS - 16);
+            hops.insert(p.hops_left);
+        }
+        assert!(hops.len() > 1);
+        // A short lifetime still ends in the future.
+        let p = Packet::new(seal(bob.inbox_public(), b"x").unwrap(), now, 60);
+        assert!(p.expires_at > now && p.expires_at.is_multiple_of(3600));
+    }
+
+    #[test]
+    fn only_padded_sizes_are_relayed() {
+        let bob = Identity::generate();
+        let now = 1_800_000_000;
+        let mut body = seal(bob.inbox_public(), b"x").unwrap();
+        body.push(0);
+        assert!(!Packet::new(body, now, DEFAULT_TTL_SECS).is_acceptable(now));
     }
 
     #[test]

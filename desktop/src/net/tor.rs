@@ -22,7 +22,7 @@ use tor_hsservice::config::OnionServiceConfigBuilder;
 use tor_proto::stream::IncomingStreamRequest;
 use tor_rtcompat::PreferredRuntime;
 
-use super::{Nonce, run_connection};
+use super::{Link, Nonce, TOR_DIALS, run_connection};
 use crate::state::{PeerKind, Shared};
 
 /// Virtual port on our onion service.
@@ -185,6 +185,9 @@ async fn instance(shared: &Arc<Shared>) -> Result<Arc<TorInstance>, String> {
     // state folder, so the address stays the same.
     let svc_cfg = OnionServiceConfigBuilder::default()
         .nickname("pippop".parse().expect("valid nickname"))
+        // One caller cannot open many streams on one circuit to hold our
+        // handshake places.
+        .max_concurrent_streams_per_circuit(4)
         .build()
         .map_err(|e| e.to_string())?;
     // Accounts made (or restored) from recovery words derive the onion key
@@ -238,9 +241,19 @@ async fn instance(shared: &Arc<Shared>) -> Result<Arc<TorInstance>, String> {
                 continue;
             };
             let shared = in_shared.clone();
+            let generation = *shared.shutdown.borrow();
             tokio::spawn(async move {
                 if let Ok(stream) = req.accept(Connected::new_empty()).await {
-                    run_connection(shared, stream, PeerKind::Tor, nonce, None).await;
+                    // Callers are anonymous: they share one spam budget.
+                    let link = Link {
+                        kind: PeerKind::Tor,
+                        label: None,
+                        source: "tor-in".into(),
+                        expect_nonce: None,
+                        generation,
+                        permit: None,
+                    };
+                    run_connection(shared, stream, nonce, link).await;
                 }
             });
         }
@@ -355,9 +368,13 @@ async fn dial_loop(
 ) {
     let dialing: Arc<Mutex<HashSet<String>>> = Default::default();
     loop {
+        // While invisible we dial nobody either: a call to a contact's
+        // address would show the moment we are online.
         let targets = match shared.node.lock().await.as_ref() {
-            Some(node) => node.engine.reachable_onions(),
-            None => Vec::new(),
+            Some(node) if node.engine.settings.presence != MyPresence::Invisible => {
+                node.engine.reachable_onions()
+            }
+            _ => Vec::new(),
         };
         for (token, addr) in targets {
             let label = token.to_string();
@@ -367,9 +384,15 @@ async fn dial_loop(
             {
                 continue;
             }
+            // A few dials at once; the rest wait for the next round.
+            let Ok(permit) = TOR_DIALS.try_acquire() else {
+                dialing.lock().unwrap().remove(&label);
+                break;
+            };
             let client = client.clone();
             let shared = shared.clone();
             let dialing = dialing.clone();
+            let generation = *shared.shutdown.borrow();
             tokio::spawn(async move {
                 let attempt = tokio::time::timeout(
                     Duration::from_secs(120),
@@ -377,8 +400,15 @@ async fn dial_loop(
                 )
                 .await;
                 if let Ok(Ok(stream)) = attempt {
-                    run_connection(shared, stream, PeerKind::Tor, my_nonce, Some(label.clone()))
-                        .await;
+                    let link = Link {
+                        kind: PeerKind::Tor,
+                        label: Some(label.clone()),
+                        source: format!("tor:{label}"),
+                        expect_nonce: None,
+                        generation,
+                        permit: Some(permit),
+                    };
+                    run_connection(shared, stream, my_nonce, link).await;
                 }
                 dialing.lock().unwrap().remove(&label);
             });

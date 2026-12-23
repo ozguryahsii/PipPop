@@ -13,7 +13,7 @@ use std::time::Duration;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
-use super::{Nonce, hex, run_connection};
+use super::{LAN_DIALS, Link, Nonce, hex, run_connection};
 use crate::state::{PeerKind, Shared};
 
 pub const BEACON_PORT: u16 = 47474;
@@ -36,13 +36,13 @@ struct PerIp {
     counts: Mutex<std::collections::HashMap<IpAddr, usize>>,
 }
 
-struct IpGuard<'a> {
-    owner: &'a PerIp,
+struct IpGuard {
+    owner: &'static PerIp,
     ip: IpAddr,
 }
 
 impl PerIp {
-    fn take(&self, ip: IpAddr) -> Option<IpGuard<'_>> {
+    fn take(&'static self, ip: IpAddr) -> Option<IpGuard> {
         let mut c = self.counts.lock().unwrap();
         let n = c.entry(ip).or_default();
         if *n >= MAX_LINKS_PER_IP {
@@ -53,7 +53,7 @@ impl PerIp {
     }
 }
 
-impl Drop for IpGuard<'_> {
+impl Drop for IpGuard {
     fn drop(&mut self) {
         let mut c = self.owner.counts.lock().unwrap();
         if let Some(n) = c.get_mut(&self.ip) {
@@ -113,6 +113,18 @@ fn broadcast_targets() -> Vec<SocketAddr> {
     out
 }
 
+/// The source name the router keeps spam budgets under.
+fn source_of(ip: IpAddr) -> String {
+    format!("lan:{ip}")
+}
+
+/// A short pause after an error, so a failing socket does not spin.
+async fn backoff(e: &std::io::Error) {
+    // Out of file descriptors: wait longer for some to be freed.
+    let ms = if e.raw_os_error().is_some_and(|c| c == 23 || c == 24) { 1000 } else { 50 };
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+}
+
 pub async fn run(shared: Arc<Shared>, my_nonce: Nonce) {
     let listener = match TcpListener::bind("0.0.0.0:0").await {
         Ok(l) => l,
@@ -123,7 +135,16 @@ pub async fn run(shared: Arc<Shared>, my_nonce: Nonce) {
     // Accept incoming LAN connections.
     let acc_shared = shared.clone();
     let accept = async move {
-        while let Ok((stream, addr)) = listener.accept().await {
+        loop {
+            // An error here (too many open files, an aborted connection) is
+            // passing: wait a moment and go on, never stop listening.
+            let (stream, addr) = match listener.accept().await {
+                Ok(x) => x,
+                Err(e) => {
+                    backoff(&e).await;
+                    continue;
+                }
+            };
             // Only neighbours on the local network, and a few links each.
             if !is_local(addr.ip()) {
                 continue;
@@ -133,8 +154,17 @@ pub async fn run(shared: Arc<Shared>, my_nonce: Nonce) {
             };
             let _ = stream.set_nodelay(true);
             let shared = acc_shared.clone();
+            let generation = *shared.shutdown.borrow();
             tokio::spawn(async move {
-                run_connection(shared, stream, PeerKind::Lan, my_nonce, None).await;
+                let link = Link {
+                    kind: PeerKind::Lan,
+                    label: None,
+                    source: source_of(addr.ip()),
+                    expect_nonce: None,
+                    generation,
+                    permit: None,
+                };
+                run_connection(shared, stream, my_nonce, link).await;
                 drop(guard);
             });
         }
@@ -181,10 +211,18 @@ pub async fn run(shared: Arc<Shared>, my_nonce: Nonce) {
 
 async fn listen(shared: Arc<Shared>, socket: Arc<UdpSocket>, my_nonce: Nonce) {
     let dialing: Arc<Mutex<HashSet<Nonce>>> = Default::default();
-    let mut buf = [0u8; 64];
+    // Large enough for any datagram: on Windows a bigger one than the
+    // buffer is an error, not a cut.
+    let mut buf = vec![0u8; 65536];
     loop {
-        let Ok((n, from)) = socket.recv_from(&mut buf).await else {
-            break;
+        // Errors are per datagram (an ICMP reply on Windows, a too-large
+        // packet): skip it, never stop listening.
+        let (n, from) = match socket.recv_from(&mut buf).await {
+            Ok(x) => x,
+            Err(e) => {
+                backoff(&e).await;
+                continue;
+            }
         };
         if n != 26 || &buf[..8] != BEACON_MAGIC {
             continue;
@@ -195,21 +233,44 @@ async fn listen(shared: Arc<Shared>, socket: Arc<UdpSocket>, my_nonce: Nonce) {
         if their == my_nonce || my_nonce > their || their_port < 1024 || !is_local(from.ip()) {
             continue;
         }
-        if shared.has_peer_label(PeerKind::Lan, &hex(&their))
-            || !dialing.lock().unwrap().insert(their)
+        let source = source_of(from.ip());
+        let label = format!("{source}/{}", hex(&their));
+        if shared.has_peer_label(PeerKind::Lan, &label) || dialing.lock().unwrap().contains(&their)
         {
             continue;
         }
+        // Few dials at once, and a few links per address, counted from
+        // before the connection is opened, so beacons cannot use up our
+        // sockets.
+        let Ok(permit) = LAN_DIALS.try_acquire() else {
+            continue;
+        };
+        let Some(guard) = PER_IP.take(from.ip()) else {
+            continue;
+        };
+        dialing.lock().unwrap().insert(their);
         let shared = shared.clone();
         let dialing = dialing.clone();
         let addr = SocketAddr::new(from.ip(), their_port);
+        let generation = *shared.shutdown.borrow();
         tokio::spawn(async move {
             if let Ok(Ok(stream)) =
                 tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(addr)).await
             {
                 let _ = stream.set_nodelay(true);
-                run_connection(shared, stream, PeerKind::Lan, my_nonce, Some(hex(&their))).await;
+                let link = Link {
+                    kind: PeerKind::Lan,
+                    label: Some(label),
+                    source,
+                    expect_nonce: Some(their),
+                    generation,
+                    permit: Some(permit),
+                };
+                run_connection(shared, stream, my_nonce, link).await;
+            } else {
+                drop(permit);
             }
+            drop(guard);
             dialing.lock().unwrap().remove(&their);
         });
     }

@@ -22,12 +22,15 @@ use state::Shared;
 /// Start LAN discovery and Tor (as configured) for an unlocked account.
 pub fn start_network(shared: Arc<Shared>) {
     let cfg = shared.config.lock().unwrap().clone();
+    // Separate nonces: the LAN one is broadcast, so a Tor caller must not
+    // learn it (it would tie our onion address to an IP on some Wi-Fi).
+    let lan_nonce = net::random_nonce();
     let nonce = net::random_nonce();
     let mut tasks = shared.tasks.lock().unwrap();
     if cfg.lan {
         tasks.push(tauri::async_runtime::spawn(net::lan::run(
             shared.clone(),
-            nonce,
+            lan_nonce,
         )));
     }
     shared

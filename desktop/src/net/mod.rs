@@ -41,7 +41,34 @@ const MAX_OUTBOUND: usize = 32;
 /// blocking the other).
 static LAN_HANDSHAKES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 static TOR_HANDSHAKES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
-static DIAL_HANDSHAKES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+/// Links we dial, separately per transport, so beacons on the local network
+/// cannot use up the places our Tor dials to contacts need. A LAN dial takes
+/// its place before it connects (see `lan::listen`).
+pub static LAN_DIALS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+pub static TOR_DIALS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+/// The rest of a frame must arrive within this time once its length came.
+const FRAME_TIMEOUT: Duration = Duration::from_secs(60);
+/// A frame that cannot be written out within this time means the other side
+/// stopped reading: the link is closed.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Everything a connection needs to know about where it came from.
+pub struct Link {
+    pub kind: PeerKind,
+    /// LAN: the address and the nonce from the beacon; Tor: the contact
+    /// token. `None` for connections others opened to us.
+    pub label: Option<String>,
+    /// The router's spam budgets are kept per source (see
+    /// `Router::connect_from`).
+    pub source: String,
+    /// The nonce the other side must say in its hello (LAN dials).
+    pub expect_nonce: Option<Nonce>,
+    /// The network generation the link was started in; a link that only
+    /// gets through after the network was stopped is closed at once.
+    pub generation: u64,
+    /// A place in the dial queue, taken before connecting.
+    pub permit: Option<tokio::sync::SemaphorePermit<'static>>,
+}
 
 pub type Nonce = [u8; 16];
 
@@ -73,28 +100,40 @@ where
     Ok(theirs[8..].try_into().unwrap())
 }
 
-/// Drive one connection until it closes. `expect_label` lets callers avoid
-/// duplicate links (LAN: the peer's instance nonce; Tor: the contact token).
-pub async fn run_connection<S>(
-    shared: Arc<Shared>,
-    mut stream: S,
-    kind: PeerKind,
-    my_nonce: Nonce,
-    label: Option<String>,
-) where
+/// Drive one connection until it closes. The label lets callers avoid
+/// duplicate links (LAN: address and instance nonce; Tor: the contact token).
+pub async fn run_connection<S>(shared: Arc<Shared>, mut stream: S, my_nonce: Nonce, link: Link)
+where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let Link {
+        kind,
+        label,
+        source,
+        expect_nonce,
+        generation,
+        permit,
+    } = link;
     let mut shutdown = shared.shutdown.subscribe();
-    shutdown.borrow_and_update();
+    if *shutdown.borrow_and_update() != generation {
+        return;
+    }
     // Links we dial (to a known contact or a beacon) have a label already.
     let inbound = label.is_none();
-    let queue = match (inbound, kind) {
-        (false, _) => &DIAL_HANDSHAKES,
-        (true, PeerKind::Lan) => &LAN_HANDSHAKES,
-        (true, PeerKind::Tor) => &TOR_HANDSHAKES,
-    };
-    let Ok(permit) = queue.try_acquire() else {
-        return;
+    let permit = match permit {
+        Some(p) => p,
+        None => {
+            let queue = match (inbound, kind) {
+                (false, PeerKind::Lan) => &LAN_DIALS,
+                (false, PeerKind::Tor) => &TOR_DIALS,
+                (true, PeerKind::Lan) => &LAN_HANDSHAKES,
+                (true, PeerKind::Tor) => &TOR_HANDSHAKES,
+            };
+            let Ok(p) = queue.try_acquire() else {
+                return;
+            };
+            p
+        }
     };
     let timeout = match kind {
         PeerKind::Lan => HANDSHAKE_TIMEOUT_LAN,
@@ -108,20 +147,34 @@ pub async fn run_connection<S>(
     if their_nonce == my_nonce {
         return; // talking to ourselves
     }
-    let label = label.unwrap_or_else(|| hex(&their_nonce));
+    // A beacon names the nonce; the one who answers must be that instance.
+    if expect_nonce.is_some_and(|n| n != their_nonce) {
+        return;
+    }
+    if *shutdown.borrow_and_update() != generation {
+        return;
+    }
+    let label = label.unwrap_or_else(|| format!("{source}/{}", hex(&their_nonce)));
     let limit = if inbound { MAX_INBOUND } else { MAX_OUTBOUND };
-    let Some((peer, mut rx)) = shared.try_add_peer(kind, label, inbound, limit) else {
+    let Some((peer, mut rx, queued)) = shared.try_add_peer(kind, label, source, inbound, limit)
+    else {
         return;
     };
     let (mut reader, mut writer) = tokio::io::split(stream);
 
-    let writer_task = tokio::spawn(async move {
+    let mut writer_task = tokio::spawn(async move {
         while let Some(frame) = rx.recv().await {
             let len = (frame.len() as u32).to_be_bytes();
-            if writer.write_all(&len).await.is_err() || writer.write_all(&frame).await.is_err() {
+            let write = async {
+                writer.write_all(&len).await?;
+                writer.write_all(&frame).await?;
+                writer.flush().await
+            };
+            let ok = matches!(tokio::time::timeout(WRITE_TIMEOUT, write).await, Ok(Ok(())));
+            queued.fetch_sub(frame.len(), std::sync::atomic::Ordering::Relaxed);
+            if !ok {
                 break;
             }
-            let _ = writer.flush().await;
         }
     });
 
@@ -137,14 +190,21 @@ pub async fn run_connection<S>(
                 }
             }
             _ = shutdown.changed() => break,
+            // The other side stopped reading what we send.
+            _ = &mut writer_task => break,
         }
         let len = u32::from_be_bytes(len) as usize;
         if len == 0 || len > MAX_FRAME {
             break;
         }
         buf.resize(len, 0);
-        if reader.read_exact(&mut buf).await.is_err() {
-            break;
+        tokio::select! {
+            r = tokio::time::timeout(FRAME_TIMEOUT, reader.read_exact(&mut buf)) => {
+                if !matches!(r, Ok(Ok(_))) {
+                    break;
+                }
+            }
+            _ = shutdown.changed() => break,
         }
         let Ok(msg) = MeshMessage::from_bytes(&buf) else {
             break;

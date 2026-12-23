@@ -22,7 +22,7 @@ use crate::i18n::t;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use pippop_core::envelope::Packet;
 use pippop_core::mesh::{MeshMessage, PeerId, Router, RouterConfig};
@@ -46,6 +46,37 @@ struct MeshFile {
     packets: Vec<Packet>,
     #[serde(default)]
     seen: Vec<([u8; 16], u64)>,
+}
+
+/// The mesh file is binary (postcard) since 0.7.1; before that it was JSON,
+/// several times larger.
+const MESH_MAGIC: &[u8] = b"PIPMESH1";
+/// Other people's packets are saved at most this often (our own state is
+/// saved at once; the packets are a cache that the mesh refills).
+const MESH_SAVE_EVERY: u64 = 60;
+/// Bytes that may wait in one link's outgoing queue; beyond that, frames
+/// are dropped (the Have/Want exchange repairs it on the next contact).
+const MAX_QUEUED_BYTES: usize = 8 * 1024 * 1024;
+
+fn encode_mesh(file: &MeshFile) -> Vec<u8> {
+    let mut out = MESH_MAGIC.to_vec();
+    out.extend(postcard::to_stdvec(file).unwrap_or_default());
+    out
+}
+
+fn decode_mesh(plain: &[u8]) -> Option<MeshFile> {
+    if let Some(rest) = plain.strip_prefix(MESH_MAGIC) {
+        return postcard::from_bytes(rest).ok();
+    }
+    // Before 0.5.0 the file held only the packets.
+    serde_json::from_slice::<MeshFile>(plain)
+        .or_else(|_| {
+            serde_json::from_slice::<Vec<Packet>>(plain).map(|packets| MeshFile {
+                packets,
+                seen: Vec::new(),
+            })
+        })
+        .ok()
 }
 
 pub const EVENT_CHANNEL: &str = "pippop://event";
@@ -170,12 +201,18 @@ pub struct Node {
     pub router: Router,
     pub key: VaultKey,
     pub dirty: bool,
+    /// When the mesh packets were last written to disk.
+    pub mesh_saved_at: u64,
 }
 
 struct PeerHandle {
     tx: mpsc::Sender<Vec<u8>>,
+    /// Bytes waiting in `tx` (the writer subtracts what it sent).
+    queued: Arc<AtomicUsize>,
     kind: PeerKind,
     label: String,
+    /// Where the link comes from, for the router's spam budgets.
+    source: String,
     /// They connected to us (rather than we to them).
     inbound: bool,
 }
@@ -337,6 +374,7 @@ impl Shared {
             router: Router::new(RouterConfig::default()),
             key,
             dirty: true,
+            mesh_saved_at: 0,
         };
         self.save(&node)?;
         *self.node.lock().await = Some(node);
@@ -459,18 +497,10 @@ impl Shared {
         router.set_pinned(engine.undelivered_packets());
         if let Ok(mesh) = std::fs::read(self.mesh_path())
             && let Ok(plain) = key.open(&mesh)
+            && let Some(file) = decode_mesh(&plain)
         {
-            // Before 0.5.0 the file held only the packets.
-            let file = serde_json::from_slice::<MeshFile>(&plain).or_else(|_| {
-                serde_json::from_slice::<Vec<Packet>>(&plain).map(|packets| MeshFile {
-                    packets,
-                    seen: Vec::new(),
-                })
-            });
-            if let Ok(file) = file {
-                router.import_seen(file.seen, unix_now());
-                router.import_packets(file.packets, unix_now());
-            }
+            router.import_seen(file.seen, unix_now());
+            router.import_packets(file.packets, unix_now());
         }
         let mut dirty = false;
         match std::fs::read(self.settings_path()) {
@@ -492,6 +522,7 @@ impl Shared {
             router,
             key,
             dirty,
+            mesh_saved_at: unix_now(),
         });
         Ok(true)
     }
@@ -505,17 +536,22 @@ impl Shared {
     }
 
     pub fn save(&self, node: &Node) -> Result<(), String> {
+        self.save_parts(node, true)
+    }
+
+    fn save_parts(&self, node: &Node, with_mesh: bool) -> Result<(), String> {
         std::fs::create_dir_all(&self.data_dir).map_err(|e| e.to_string())?;
         let state = node.engine.export_state();
         let sealed = node.key.seal(&state).map_err(|e| e.to_string())?;
         write_atomic(&self.vault_path(), &sealed).map_err(|e| e.to_string())?;
-        let packets = serde_json::to_vec(&MeshFile {
-            packets: node.router.export_packets(),
-            seen: node.router.export_seen(),
-        })
-        .unwrap();
-        let sealed = node.key.seal(&packets).map_err(|e| e.to_string())?;
-        write_atomic(&self.mesh_path(), &sealed).map_err(|e| e.to_string())?;
+        if with_mesh {
+            let packets = zeroize::Zeroizing::new(encode_mesh(&MeshFile {
+                packets: node.router.export_packets(),
+                seen: node.router.export_seen(),
+            }));
+            let sealed = node.key.seal(&packets).map_err(|e| e.to_string())?;
+            write_atomic(&self.mesh_path(), &sealed).map_err(|e| e.to_string())?;
+        }
         let secret = serde_json::to_vec(&SecretSettings {
             bridges: self.config.lock().unwrap().bridges.clone(),
         })
@@ -529,9 +565,15 @@ impl Shared {
         let mut guard = self.node.lock().await;
         if let Some(node) = guard.as_mut()
             && node.dirty
-            && self.save(node).is_ok()
         {
-            node.dirty = false;
+            let now = unix_now();
+            let with_mesh = now.saturating_sub(node.mesh_saved_at) >= MESH_SAVE_EVERY;
+            if self.save_parts(node, with_mesh).is_ok() {
+                node.dirty = false;
+                if with_mesh {
+                    node.mesh_saved_at = now;
+                }
+            }
         }
     }
 
@@ -708,6 +750,7 @@ impl Shared {
             router: Router::new(RouterConfig::default()),
             key,
             dirty: true,
+            mesh_saved_at: 0,
         };
         for (id, data) in &backup.files {
             if let Ok(data) = pippop_core::util::b64_decode(data) {
@@ -859,8 +902,20 @@ impl Shared {
                 }
                 // A full queue means a slow link; the Have/Want exchange
                 // repairs anything dropped here on the next contact.
-                let _ = h.tx.try_send(msg.to_bytes());
+                Self::enqueue(h, msg.to_bytes());
             }
+        }
+    }
+
+    /// Queue a frame unless the link already has too many bytes waiting.
+    fn enqueue(h: &PeerHandle, frame: Vec<u8>) {
+        let len = frame.len();
+        if h.queued.load(Ordering::Relaxed) + len > MAX_QUEUED_BYTES {
+            return;
+        }
+        h.queued.fetch_add(len, Ordering::Relaxed);
+        if h.tx.try_send(frame).is_err() {
+            h.queued.fetch_sub(len, Ordering::Relaxed);
         }
     }
 
@@ -875,7 +930,7 @@ impl Shared {
             ids.dedup();
             shuffle(&mut ids);
             for chunk in ids.chunks(1024) {
-                let _ = h.tx.try_send(MeshMessage::Have(chunk.to_vec()).to_bytes());
+                Self::enqueue(h, MeshMessage::Have(chunk.to_vec()).to_bytes());
             }
         }
     }
@@ -887,9 +942,10 @@ impl Shared {
         &self,
         kind: PeerKind,
         label: String,
+        source: String,
         inbound: bool,
         limit: usize,
-    ) -> Option<(PeerId, mpsc::Receiver<Vec<u8>>)> {
+    ) -> Option<(PeerId, mpsc::Receiver<Vec<u8>>, Arc<AtomicUsize>)> {
         let mut peers = self.peers.lock().unwrap();
         let same = peers
             .values()
@@ -900,16 +956,19 @@ impl Shared {
         }
         let id = self.next_peer.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(512);
+        let queued = Arc::new(AtomicUsize::new(0));
         peers.insert(
             id,
             PeerHandle {
                 tx,
+                queued: queued.clone(),
                 kind,
                 label,
+                source,
                 inbound,
             },
         );
-        Some((id, rx))
+        Some((id, rx, queued))
     }
 
     pub fn has_peer_label(&self, kind: PeerKind, label: &str) -> bool {
@@ -922,8 +981,10 @@ impl Shared {
 
     pub async fn peer_connected(&self, peer: PeerId) {
         let mut sends = Vec::new();
+        let source = self.peers.lock().unwrap().get(&peer).map(|h| h.source.clone());
+        let Some(source) = source else { return };
         if let Some(node) = self.node.lock().await.as_mut() {
-            sends = node.router.connect(peer, unix_now()).send;
+            sends = node.router.connect_from(peer, &source, unix_now()).send;
         }
         self.dispatch(sends);
         self.emit_status();

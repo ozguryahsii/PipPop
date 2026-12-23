@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::envelope::{DEFAULT_TTL_SECS, Packet, PacketId};
+use crate::envelope::{DEFAULT_HOPS, DEFAULT_TTL_SECS, Packet, PacketId};
 use crate::error::{Error, Result};
 
 /// A transport-local handle for a currently connected neighbour. It is not an
@@ -31,6 +31,13 @@ use crate::error::{Error, Result};
 pub type PeerId = u64;
 
 const MAX_IDS_PER_MESSAGE: usize = 1024;
+/// At most this many packet ids are remembered per neighbour (what it has).
+const MAX_KNOWN_PER_PEER: usize = 1 << 16;
+/// At most this many accepted ids are remembered. Beyond it, the ones that
+/// expire first are forgotten (they may then be downloaded once more).
+const MAX_SEEN: usize = 400_000;
+/// Spam budgets of a source are dropped after it has been gone this long.
+const SOURCE_FORGET_SECS: u64 = 3600;
 /// Our own undelivered packets are renewed this long before they expire.
 const RENEW_BEFORE_SECS: u64 = 3 * 24 * 3600;
 
@@ -62,9 +69,13 @@ pub struct RouterConfig {
     /// burst, and how fast that allowance refills (packets per second).
     pub peer_burst: u32,
     pub peer_refill_per_sec: u32,
-    /// Spam protection: one neighbour may fill at most this fraction
-    /// (1/n) of the store per connection.
+    /// Spam protection: one source may fill at most this fraction (1/n) of
+    /// the store.
     pub peer_store_share: usize,
+    /// How many bytes of packets one neighbour may ask us for in a burst,
+    /// and how fast that allowance refills (bytes per second).
+    pub serve_burst_bytes: usize,
+    pub serve_refill_bytes_per_sec: usize,
 }
 
 impl Default for RouterConfig {
@@ -74,28 +85,69 @@ impl Default for RouterConfig {
             peer_burst: 600,
             peer_refill_per_sec: 10,
             peer_store_share: 4,
+            serve_burst_bytes: 32 * 1024 * 1024,
+            serve_refill_bytes_per_sec: 2 * 1024 * 1024,
         }
     }
 }
 
-#[derive(Default)]
 struct PeerState {
-    /// Packets this peer is known to have (it told us, or we sent them).
+    /// Packets we hold that this peer is known to have (it told us, or we
+    /// sent them).
     known: HashSet<PacketId>,
-    /// Token bucket for new packets from this peer.
-    tokens: u32,
-    last_refill: u64,
-    /// Bytes of new packets this peer added to our store.
-    contributed: usize,
+    /// Where the link comes from (see [`Router::connect_from`]); the spam
+    /// budgets live there, so reconnecting does not refill them.
+    source: String,
+    /// Bytes of packets this peer may still ask us for.
+    serve_bytes: usize,
+    serve_refill: u64,
 }
 
 impl PeerState {
-    fn new(config: &RouterConfig, now: u64) -> Self {
+    fn new(config: &RouterConfig, source: String, now: u64) -> Self {
         Self {
             known: HashSet::new(),
+            source,
+            serve_bytes: config.serve_burst_bytes,
+            serve_refill: now,
+        }
+    }
+
+    fn refill(&mut self, config: &RouterConfig, now: u64) {
+        let elapsed = now.saturating_sub(self.serve_refill);
+        if elapsed > 0 {
+            let add = (elapsed as usize).saturating_mul(config.serve_refill_bytes_per_sec);
+            self.serve_bytes = self.serve_bytes.saturating_add(add).min(config.serve_burst_bytes);
+            self.serve_refill = now;
+        }
+    }
+
+    fn know(&mut self, id: PacketId) {
+        if self.known.len() >= MAX_KNOWN_PER_PEER {
+            self.known.clear();
+        }
+        self.known.insert(id);
+    }
+}
+
+/// Spam budgets of one source (an address on the local network, a contact,
+/// or all anonymous Tor callers together). They outlive the connection.
+struct SourceState {
+    /// Token bucket for new packets.
+    tokens: u32,
+    last_refill: u64,
+    /// Bytes of new packets this source added to our store.
+    contributed: usize,
+    last_seen: u64,
+}
+
+impl SourceState {
+    fn new(config: &RouterConfig, now: u64) -> Self {
+        Self {
             tokens: config.peer_burst,
             last_refill: now,
             contributed: 0,
+            last_seen: now,
         }
     }
 
@@ -106,6 +158,7 @@ impl PeerState {
             self.tokens = (self.tokens as u64 + add).min(config.peer_burst as u64) as u32;
             self.last_refill = now;
         }
+        self.last_seen = now;
     }
 }
 
@@ -128,6 +181,11 @@ pub struct Router {
     /// are not downloaded again.
     seen: HashMap<PacketId, u64>,
     peers: HashMap<PeerId, PeerState>,
+    sources: HashMap<String, SourceState>,
+    /// When each stored packet arrived. Eviction goes by
+    /// min(claimed expiry, arrival + default lifetime), so a sender cannot
+    /// keep its packets longer by claiming a later expiry.
+    arrived: HashMap<PacketId, u64>,
     /// Our own packets whose recipient has not confirmed them yet: never
     /// evicted, and renewed instead of expiring.
     pinned: HashSet<PacketId>,
@@ -141,6 +199,8 @@ impl Router {
             store_bytes: 0,
             seen: HashMap::new(),
             peers: HashMap::new(),
+            sources: HashMap::new(),
+            arrived: HashMap::new(),
             pinned: HashSet::new(),
         }
     }
@@ -188,6 +248,7 @@ impl Router {
             let old = self.store.get(id).expect("listed above");
             let fresh = Packet::new(old.body.clone(), now, DEFAULT_TTL_SECS);
             self.seen.insert(fresh.id, fresh.expires_at);
+            self.arrived.insert(fresh.id, now);
             self.store.insert(fresh.id, fresh);
         }
         due.len()
@@ -218,7 +279,7 @@ impl Router {
             };
             if p.is_acceptable(now) && !self.store.contains_key(&p.id) {
                 self.seen.insert(p.id, p.expires_at);
-                self.insert(p);
+                self.insert(p, now);
             }
         }
     }
@@ -239,10 +300,22 @@ impl Router {
 
     /// A neighbour came into range.
     pub fn connect(&mut self, peer: PeerId, now: u64) -> RouterOutput {
+        self.connect_from(peer, &format!("peer:{peer}"), now)
+    }
+
+    /// A neighbour came into range over a link from `source`: its address
+    /// on the local network, the contact we dialled, or one name for every
+    /// anonymous caller. Links from the same source share one spam budget,
+    /// which reconnecting does not refill.
+    pub fn connect_from(&mut self, peer: PeerId, source: &str, now: u64) -> RouterOutput {
         let config = self.config;
         self.peers
             .entry(peer)
-            .or_insert_with(|| PeerState::new(&config, now));
+            .or_insert_with(|| PeerState::new(&config, source.to_owned(), now));
+        self.sources
+            .entry(source.to_owned())
+            .or_insert_with(|| SourceState::new(&config, now))
+            .last_seen = now;
         let ids = self.forwardable_ids();
         RouterOutput {
             send: Self::have_messages(ids)
@@ -265,7 +338,9 @@ impl Router {
         }
         self.seen.insert(packet.id, packet.expires_at);
         let id = packet.id;
-        self.insert(packet);
+        // Pinned before it is stored, so it can never be evicted on the way in.
+        self.pinned.insert(id);
+        self.insert(packet, now);
         self.announce(id, None, &mut out);
         out
     }
@@ -288,15 +363,26 @@ impl Router {
         let state = self
             .peers
             .entry(peer)
-            .or_insert_with(|| PeerState::new(&config, now));
+            .or_insert_with(|| PeerState::new(&config, format!("peer:{peer}"), now));
         state.refill(&config, now);
+        let source = self
+            .sources
+            .entry(state.source.clone())
+            .or_insert_with(|| SourceState::new(&config, now));
+        source.refill(&config, now);
         match message {
             MeshMessage::Have(ids) => {
                 let ids: Vec<PacketId> = ids.into_iter().take(MAX_IDS_PER_MESSAGE).collect();
+                let allowance = source.tokens as usize;
                 let state = self.peers.get_mut(&peer).expect("inserted above");
-                state.known.extend(ids.iter().copied());
+                // Only ids we hold matter (they decide whom we announce to);
+                // remembering the rest would let a peer fill our memory.
+                for id in &ids {
+                    if self.store.contains_key(id) {
+                        state.know(*id);
+                    }
+                }
                 // Never ask a neighbour for more than it may currently send.
-                let allowance = state.tokens as usize;
                 let wanted: Vec<PacketId> = ids
                     .into_iter()
                     .filter(|id| !self.seen.contains_key(id))
@@ -307,55 +393,113 @@ impl Router {
                 }
             }
             MeshMessage::Want(ids) => {
+                let state = self.peers.get_mut(&peer).expect("inserted above");
                 for id in ids.into_iter().take(MAX_IDS_PER_MESSAGE) {
+                    // Each packet goes to a neighbour once per link, and
+                    // within a byte budget, so a small Want cannot be turned
+                    // into a flood of copies.
+                    if state.known.contains(&id) {
+                        continue;
+                    }
                     if let Some(p) = self.store.get(&id) {
                         if p.hops_left == 0 || p.expires_at <= now {
                             continue;
                         }
+                        if p.body.len() > state.serve_bytes {
+                            out.throttled += 1;
+                            break;
+                        }
+                        state.serve_bytes -= p.body.len();
                         let mut copy = p.clone();
                         copy.hops_left -= 1;
-                        self.peers
-                            .get_mut(&peer)
-                            .expect("inserted above")
-                            .known
-                            .insert(id);
+                        state.know(id);
                         out.send.push((peer, MeshMessage::Packet(copy)));
                     }
                 }
             }
-            MeshMessage::Packet(packet) => {
+            MeshMessage::Packet(mut packet) => {
                 let share = self.config.max_store_bytes / self.config.peer_store_share.max(1);
-                let state = self.peers.get_mut(&peer).expect("inserted above");
+                // The hop counter is not signed: never trust more than a
+                // fresh packet would have.
+                packet.hops_left = packet.hops_left.min(DEFAULT_HOPS - 1);
                 if self.seen.contains_key(&packet.id) {
-                    state.known.insert(packet.id);
+                    // A neighbour may have sent a copy with no hops left
+                    // first, to stop us passing it on: a later, honest copy
+                    // brings the hops back.
+                    if let Some(stored) = self.store.get_mut(&packet.id)
+                        && stored.hops_left < packet.hops_left
+                        && stored.body == packet.body
+                    {
+                        let was_zero = stored.hops_left == 0;
+                        stored.hops_left = packet.hops_left;
+                        if was_zero {
+                            let id = packet.id;
+                            self.peers.get_mut(&peer).expect("inserted above").know(id);
+                            self.announce(id, Some(peer), &mut out);
+                            return out;
+                        }
+                    }
+                    if self.store.contains_key(&packet.id) {
+                        self.peers.get_mut(&peer).expect("inserted above").know(packet.id);
+                    }
                     return out;
                 }
-                // Spam protection: rate limit and per-neighbour quota are
+                // Spam protection: rate limit and per-source quota are
                 // checked before the (more expensive) validity checks.
-                if state.tokens == 0 || state.contributed + packet.body.len() > share {
+                if source.tokens == 0 || source.contributed + packet.body.len() > share {
                     out.throttled += 1;
                     return out;
                 }
-                state.tokens -= 1;
+                source.tokens -= 1;
                 if !packet.is_acceptable(now) {
                     return out;
                 }
-                state.known.insert(packet.id);
-                state.contributed += packet.body.len();
+                source.contributed += packet.body.len();
+                self.peers.get_mut(&peer).expect("inserted above").know(packet.id);
                 self.seen.insert(packet.id, packet.expires_at);
                 let id = packet.id;
                 out.new_packets.push(packet.clone());
-                self.insert(packet);
+                self.insert(packet, now);
                 self.announce(id, Some(peer), &mut out);
             }
         }
         out
     }
 
-    fn insert(&mut self, packet: Packet) {
+    fn insert(&mut self, packet: Packet, now: u64) {
         self.store_bytes += packet.body.len();
-        self.store.insert(packet.id, packet);
+        self.arrived.insert(packet.id, now);
+        if let Some(old) = self.store.insert(packet.id, packet) {
+            self.store_bytes -= old.body.len();
+        }
         self.evict_to_budget();
+        self.cap_seen();
+    }
+
+    fn remove(&mut self, id: &PacketId) {
+        if let Some(p) = self.store.remove(id) {
+            self.store_bytes -= p.body.len();
+        }
+        self.arrived.remove(id);
+    }
+
+    /// Forget the accepted ids that expire first once there are too many.
+    fn cap_seen(&mut self) {
+        if self.seen.len() <= MAX_SEEN {
+            return;
+        }
+        let mut by_expiry: Vec<(u64, PacketId)> = self
+            .seen
+            .iter()
+            .filter(|(id, _)| !self.pinned.contains(*id) && !self.store.contains_key(*id))
+            .map(|(id, exp)| (*exp, *id))
+            .collect();
+        by_expiry.sort_unstable();
+        // Drop a tenth at once, so this runs rarely.
+        let excess = self.seen.len() - MAX_SEEN + MAX_SEEN / 10;
+        for (_, id) in by_expiry.into_iter().take(excess) {
+            self.seen.remove(&id);
+        }
     }
 
     fn evict_to_budget(&mut self) {
@@ -366,16 +510,17 @@ impl Router {
             .store
             .values()
             .filter(|p| !self.pinned.contains(&p.id))
-            .map(|p| (p.expires_at, p.id))
+            .map(|p| {
+                let arrived = self.arrived.get(&p.id).copied().unwrap_or(0);
+                (p.expires_at.min(arrived.saturating_add(DEFAULT_TTL_SECS)), p.id)
+            })
             .collect();
         by_expiry.sort_unstable();
         for (_, id) in by_expiry {
             if self.store_bytes <= self.config.max_store_bytes {
                 break;
             }
-            if let Some(p) = self.store.remove(&id) {
-                self.store_bytes -= p.body.len();
-            }
+            self.remove(&id);
         }
     }
 
@@ -388,16 +533,18 @@ impl Router {
             .map(|p| p.id)
             .collect();
         for id in expired {
-            if let Some(p) = self.store.remove(&id) {
-                self.store_bytes -= p.body.len();
-            }
+            self.remove(&id);
         }
         let pinned = &self.pinned;
         self.seen
             .retain(|id, exp| *exp > now || pinned.contains(id));
         for state in self.peers.values_mut() {
-            state.known.retain(|id| self.seen.contains_key(id));
+            state.known.retain(|id| self.store.contains_key(id));
         }
+        let live: HashSet<&String> = self.peers.values().map(|p| &p.source).collect();
+        self.sources.retain(|name, s| {
+            live.contains(name) || now.saturating_sub(s.last_seen) < SOURCE_FORGET_SECS
+        });
     }
 }
 
@@ -544,16 +691,97 @@ mod tests {
     }
 
     #[test]
+    fn reconnecting_does_not_refill_the_spam_budget() {
+        let mut r = Router::new(RouterConfig {
+            peer_burst: 2,
+            peer_refill_per_sec: 0,
+            ..Default::default()
+        });
+        let mut taken = 0;
+        for link in 0..4 {
+            r.connect_from(link, "lan:10.0.0.7", NOW);
+            for _ in 0..2 {
+                taken += r.handle(link, MeshMessage::Packet(packet()), NOW).new_packets.len();
+            }
+            r.disconnect(link);
+        }
+        assert_eq!(taken, 2);
+    }
+
+    #[test]
+    fn a_want_is_answered_once_and_within_a_byte_budget() {
+        let p = packet();
+        let mut r = Router::new(RouterConfig {
+            serve_burst_bytes: p.body.len() * 2,
+            serve_refill_bytes_per_sec: 0,
+            ..Default::default()
+        });
+        let ps: Vec<Packet> = (0..3).map(|_| packet()).collect();
+        for q in &ps {
+            r.originate(q.clone(), NOW);
+        }
+        r.connect_from(1, "lan:1", NOW);
+        let ids: Vec<PacketId> = ps.iter().map(|q| q.id).collect();
+        let first = r.handle(1, MeshMessage::Want(ids.clone()), NOW);
+        assert_eq!(first.send.len(), 2);
+        assert_eq!(first.throttled, 1);
+        // The same ids again: nothing more for the ones already sent.
+        let again = r.handle(1, MeshMessage::Want(ids[..2].to_vec()), NOW);
+        assert!(again.send.is_empty());
+    }
+
+    #[test]
+    fn have_lists_cannot_fill_memory() {
+        let mut r = Router::new(RouterConfig::default());
+        r.connect_from(1, "lan:1", NOW);
+        for i in 0..50u32 {
+            let ids: Vec<PacketId> = (0..1024u32)
+                .map(|j| {
+                    let mut id = [0u8; 16];
+                    id[..4].copy_from_slice(&i.to_le_bytes());
+                    id[4..8].copy_from_slice(&j.to_le_bytes());
+                    id
+                })
+                .collect();
+            r.handle(1, MeshMessage::Have(ids), NOW);
+        }
+        assert!(r.peers[&1].known.is_empty());
+    }
+
+    #[test]
+    fn hop_counts_are_clamped_and_a_zero_hop_copy_cannot_block_a_packet() {
+        let mut r = Router::new(RouterConfig::default());
+        let mut p = packet();
+        p.hops_left = 0;
+        r.handle(1, MeshMessage::Packet(p.clone()), NOW);
+        r.connect_from(2, "lan:2", NOW);
+        let mut honest = p.clone();
+        honest.hops_left = 255;
+        let out = r.handle(3, MeshMessage::Packet(honest), NOW);
+        // The honest copy brings the hops back and the packet is passed on.
+        assert!(out.send.iter().any(|(to, m)| *to == 2 && matches!(m, MeshMessage::Have(_))));
+        let stored = r.export_packets().into_iter().find(|q| q.id == p.id).unwrap();
+        assert_eq!(stored.hops_left, DEFAULT_HOPS - 1);
+    }
+
+    #[test]
     fn budget_and_expiry() {
         let one = packet().body.len();
         let mut r = Router::new(RouterConfig {
             max_store_bytes: one * 2,
+            peer_store_share: 1,
             ..Default::default()
         });
-        for _ in 0..5 {
-            r.originate(packet(), NOW);
+        for i in 0..5 {
+            r.connect_from(i, &format!("lan:{i}"), NOW);
+            r.handle(i, MeshMessage::Packet(packet()), NOW);
         }
         assert_eq!(r.stored_packets(), 2);
+        // Our own packets are never evicted on the way in.
+        let mine = packet();
+        r.originate(mine.clone(), NOW);
+        assert!(r.export_packets().iter().any(|p| p.id == mine.id));
+        r.set_pinned(HashSet::new());
         r.expire(NOW + crate::envelope::MAX_TTL_SECS + 7200);
         assert_eq!(r.stored_packets(), 0);
         assert_eq!(r.stored_bytes(), 0);
@@ -566,7 +794,7 @@ mod tests {
         let other = packet();
         r.set_pinned([mine.id].into_iter().collect());
         r.originate(mine.clone(), NOW);
-        r.originate(other.clone(), NOW);
+        r.handle(9, MeshMessage::Packet(other.clone()), NOW);
 
         // Shortly before expiry ours is renewed (same id, new lifetime).
         let later = mine.expires_at - 3600;
