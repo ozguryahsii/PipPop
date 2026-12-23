@@ -1105,15 +1105,42 @@ $("composer").addEventListener("submit", async (ev) => {
 // iPhone: keep the chat exactly the size of the part of the screen the
 // keyboard leaves free, so nothing jumps while it opens or closes.
 if (IOS && window.visualViewport) {
+  // The chat stays at its last message when the keyboard opens or closes.
+  let atEnd = true;
+  $("messages").addEventListener("scroll", () => {
+    const box = $("messages");
+    atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  }, { passive: true });
+  // Dragging the messages puts the keyboard away, as in other messengers.
+  $("messages").addEventListener("touchmove", () => {
+    if (document.activeElement === text) text.blur();
+  }, { passive: true });
   const fit = () => {
     const vv = window.visualViewport;
+    const keep = atEnd;
     document.documentElement.style.setProperty("--vvh", `${vv.height}px`);
+    if (keep) requestAnimationFrame(() => { $("messages").scrollTop = $("messages").scrollHeight; });
     document.documentElement.classList.toggle("kb", vv.height < window.innerHeight - 120);
     if (window.scrollY) window.scrollTo(0, 0);
   };
-  window.visualViewport.addEventListener("resize", fit);
+  window.visualViewport.addEventListener("resize", () => {
+    fit();
+    reveal();
+  });
   window.visualViewport.addEventListener("scroll", fit);
   fit();
+  // The field being typed into scrolls into the free part of the screen,
+  // once the keyboard is up (it comes up with an animation).
+  const reveal = () => {
+    const f = document.activeElement;
+    if (!f || f.id === "text" || !/INPUT|TEXTAREA|SELECT/.test(f.tagName)) return;
+    f.scrollIntoView({ block: "center" });
+    if (window.scrollY) window.scrollTo(0, 0);
+  };
+  document.addEventListener("focusin", () => {
+    setTimeout(reveal, 50);
+    setTimeout(reveal, 400);
+  });
 }
 // Attach: gallery, camera (phones), file, or a view-once photo.
 $("attach-btn").addEventListener("click", () => {

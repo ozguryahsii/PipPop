@@ -274,6 +274,31 @@ test("phone: nothing runs off the side of the screen", PHONE, async ({ page }) =
   assert(!wide, "the page scrolls sideways");
 });
 
+// iPhone: with the keyboard up, the field being typed into stays in the
+// part of the screen the keyboard leaves free (it used to hide the
+// nickname field of "Add contact").
+test("phone: the keyboard never covers the field being typed into", PHONE, async ({ page }) => {
+  const free = 407;
+  const check = async (what) => {
+    const n = await page.locator("#modal input:not([type=checkbox]), #modal textarea").count();
+    for (let i = 0; i < n; i++) {
+      const f = page.locator("#modal input:not([type=checkbox]), #modal textarea").nth(i);
+      await page.evaluate((v) => { document.documentElement.style.setProperty("--vvh", v + "px"); document.documentElement.classList.add("kb"); }, free);
+      await f.focus();
+      await page.waitForTimeout(450);
+      const [top, bottom] = await f.evaluate((e) => { const r = e.getBoundingClientRect(); return [r.top, r.bottom]; });
+      assert(top >= 0 && bottom <= free, `${what}: field ${i} is under the keyboard (${Math.round(top)}–${Math.round(bottom)})`);
+    }
+    await page.evaluate(() => closeModal());
+  };
+  await page.click("#add-contact-btn");
+  await check("add contact");
+  await page.evaluate(() => showPanic());
+  await check("panic password");
+  await page.evaluate(() => showBackup());
+  await check("backup");
+});
+
 // ───────────────────────────── runner ─────────────────────────────
 
 const only = process.argv[2];

@@ -74,8 +74,8 @@ select {
 
 /* ─────────────────────────── lock ─────────────────────────── */
 .screen { height: 100vh; }
-#lock { display: grid; place-items: center; position: relative; background: var(--bg); overflow-y: auto; }
-.lock-col { width: 340px; display: grid; gap: 10px; justify-items: center; padding: 32px 0 60px; }
+#lock { display: flex; flex-direction: column; position: relative; background: var(--bg); overflow-y: auto; }
+.lock-col { width: 340px; display: grid; gap: 10px; justify-items: center; padding: 32px 0 60px; margin: auto; }
 .seal { position: relative; width: 260px; height: 260px; display: grid; place-items: center; }
 .seal::before { content: ""; position: absolute; inset: 0; background: url(engrave-rosette.svg) center / contain no-repeat; opacity: calc(var(--engrave) + .35); }
 .seal img { position: relative; width: 66px; height: 66px; filter: drop-shadow(0 4px 12px rgba(79, 70, 229, .35)); }
@@ -85,7 +85,7 @@ select {
 .lock-col form button { padding: 11px; }
 #lock-error, #lock-busy { text-align: center; }
 .restore-links { display: flex; gap: 10px; margin-top: 8px; }
-.lock-foot { position: absolute; bottom: 14px; left: 0; right: 0; text-align: center; margin: 0; font-size: 12px; color: var(--muted); }
+.lock-foot { text-align: center; margin: 0; padding: 0 16px 14px; font-size: 12px; color: var(--muted); }
 
 /* ─────────────────────────── main ─────────────────────────── */
 #main { display: grid; grid-template-columns: 300px 1fr; }
@@ -289,6 +289,20 @@ html.scanning body > :not(#scan-ui) { display: none !important; }
 .meter .hint { font-size: 12px; }
 
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--toast); color: var(--toast-text); padding: 9px 14px; border-radius: 8px; text-align: center; z-index: 20; max-width: 80vw; }
+/* iPhone keyboard: the keyboard lies over the page, so everything that has
+   fields fits into the part of the screen it leaves free (--vvh, set in
+   app.js), and dialogs move to the top while it is open. */
+.ios .modal { bottom: auto; height: var(--vvh, 100dvh); padding: calc(env(safe-area-inset-top) + 8px) 0 8px; }
+.ios .modal-card { max-height: 100%; }
+.ios.kb .modal { place-items: start center; }
+.ios.kb .lock-col { padding: 12px 0 16px; }
+.ios.kb .seal { width: 120px; height: 120px; }
+.ios.kb .seal img { width: 36px; height: 36px; }
+.ios.kb .lock-foot { display: none; }
+/* The chat and every other screen follow the space the keyboard leaves free. */
+.ios .screen { height: var(--vvh, 100dvh); }
+.ios #chat-view { height: calc(var(--vvh, 100dvh) - env(safe-area-inset-top)); }
+.ios.kb #composer { padding-bottom: 8px; }
 body.blurred #main, body.blurred #settings, body.blurred #modal, body.blurred .once-layer { filter: blur(18px); }
 /* iPhone: the screen is being recorded or mirrored. */
 body.captured > * { visibility: hidden; }
@@ -328,10 +342,6 @@ body.captured > * { visibility: hidden; }
   #messages { padding: 14px 12px; }
   .msg { max-width: 82%; }
   #composer { padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); }
-  /* iPhone: the chat follows the space the keyboard leaves free. */
-  .ios .screen { height: var(--vvh, 100dvh); }
-  .ios #chat-view { height: calc(var(--vvh, 100dvh) - env(safe-area-inset-top)); }
-  .ios.kb #composer { padding-bottom: 8px; }
   .sheet-btn { padding: 13px 8px; }
   #composer .primary span { display: none; }
   /* Fingers need at least 44×44 px. */
