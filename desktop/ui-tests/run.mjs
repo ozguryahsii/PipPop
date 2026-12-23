@@ -244,6 +244,36 @@ test("the panic password opens an empty archive", DESKTOP, async ({ page }) => {
   assert((await archiveRows(page)) === 0, "the archive still shows chats after the panic password");
 });
 
+// ───────────────────────────── design check ─────────────────────────────
+
+// Empty parts of a dialog or a settings page must not show up as "null".
+test("no stray \"null\" text in dialogs or settings", PHONE, async ({ page }) => {
+  await page.click("#add-contact-btn");
+  assert(!(await page.textContent("#modal-body")).includes("null"), "add contact shows null");
+  await page.evaluate(() => closeModal());
+  await page.evaluate(() => openSettings("lock"));
+  assert(!(await page.textContent("#set-pane")).includes("null"), "lock settings show null");
+});
+
+// Phones: the keyboard opens only when a field is tapped.
+test("phone: dialogs do not open the keyboard by themselves", PHONE, async ({ page }) => {
+  const typing = () => page.evaluate(() => /INPUT|TEXTAREA/.test(document.activeElement.tagName));
+  for (const id of ["#add-contact-btn", "#new-group-btn"]) {
+    await page.click(id);
+    assert(!(await typing()), `${id} opened the keyboard`);
+    await page.evaluate(() => closeModal());
+  }
+  await page.evaluate(() => showBackup());
+  assert(!(await typing()), "the backup dialog opened the keyboard");
+});
+
+// Long names and words stay on screen.
+test("phone: nothing runs off the side of the screen", PHONE, async ({ page }) => {
+  await openChat(page);
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
+  assert(!wide, "the page scrolls sideways");
+});
+
 // ───────────────────────────── runner ─────────────────────────────
 
 const only = process.argv[2];

@@ -444,7 +444,7 @@ sürerken sürüm numarası sabit tutulur:
 | 0.3.0 | Yeni arayüz (koyu/açık tema, ayrı Ayarlar ekranı) |
 | 0.2.0 | Güçlü parola, yanlış parolada bekleme/silme, otomatik kilit, ekran kaydı engeli, kişi doğrulama, teslim garantisi |
 
-Arayüzdeki yazı tipleri (Geist, Source Serif 4, IBM Plex Mono; SIL Open
+Arayüzdeki yazı tipleri (Bodoni Moda, Hanken Grotesk, IBM Plex Mono; SIL Open
 Font License) ve simgeler (Lucide; ISC) uygulamanın içinde gelir, internetten
 yüklenmez.
 

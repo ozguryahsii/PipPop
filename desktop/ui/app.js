@@ -122,6 +122,12 @@ if (IOS) {
 const key = (c) => JSON.stringify(c);
 const same = (a, b) => a && b && key(a) === key(b);
 
+// Phones: a field gets the focus only when it is tapped, so the keyboard
+// never opens by itself over a screen or a dialog.
+function focusField(e) {
+  if (!TOUCH && e) e.focus();
+}
+
 function el(tag, opts = {}, ...children) {
   const e = document.createElement(tag);
   if (opts.id) e.id = opts.id;
@@ -285,7 +291,7 @@ async function showLock(keepError) {
       : L("Kilitli. Devam etmek için parolanı gir.");
   if (!keepError) $("lock-error").textContent = "";
   lockCountdown(st.wait_secs);
-  (st.has_account ? $("unlock-pass") : $("create-pass")).focus();
+  focusField(st.has_account ? $("unlock-pass") : $("create-pass"));
 }
 
 // After too many wrong passwords the button waits; this shows how long.
@@ -439,7 +445,7 @@ $("restore-words-btn").addEventListener("click", () => {
   showModal(L("Kurtarma kelimeleriyle geri yükle"),
     el("p", { cls: "hint", text: L("Aynı token ve aynı Tor adresi geri gelir. Kişiler ve mesajlar kelimelerde yoktur: kişilerini kartlarıyla yeniden ekle (seni tanımaya devam ederler). Hepsini geri almak için şifreli yedek kullan.") }),
     words, np.p1, np.meter, np.p2, err, go);
-  words.focus();
+  focusField(words);
 });
 
 $("unlock-form").addEventListener("submit", (ev) => {
@@ -520,7 +526,7 @@ function dot(presence) {
   return d;
 }
 function avatar(conv, title) {
-  if (conv.Group !== undefined) return el("div", { cls: "av" }, icon("users", 15));
+  if (conv.Group !== undefined) return el("div", { cls: "av group" }, icon("users", 16));
   const p = presenceOf(conv.Direct);
   return el("div", { cls: "av", text: initials(title) }, p ? dot(p) : null);
 }
@@ -815,9 +821,9 @@ function renderMessage(m) {
   else if (c.Text !== undefined) box.append(document.createTextNode(c.Text));
   if (c.Attachment) box.append(renderAttachment(m, c.Attachment));
   const meta = [new Date(m.sent_at * 1000).toLocaleTimeString(LOCALE(), { hour: "2-digit", minute: "2-digit" })];
-  if (!m.from) meta.push(m.status === "Delivered" ? "✓✓" : "✓");
-  const metaEl = el("div", { cls: "meta", text: meta.join(" · ") });
-  if (state.progress[m.id]) metaEl.textContent += ` · ${state.progress[m.id]}`;
+  const metaEl = el("div", { cls: "meta", text: meta.join(" · ") },
+    el("span", { cls: "prog", text: state.progress[m.id] ? ` · ${state.progress[m.id]}` : "" }));
+  if (!m.from) metaEl.append(" ", el("span", { cls: "ticks", text: m.status === "Delivered" ? "✓✓" : "✓" }));
   box.append(metaEl);
   box.addEventListener("contextmenu", (ev) => {
     ev.preventDefault();
@@ -1297,7 +1303,7 @@ function showModal(title, ...content) {
   const wasOpen = !$("modal").classList.contains("hidden");
   if (!wasOpen) modalOpener = document.activeElement;
   $("modal-title").textContent = title;
-  $("modal-body").replaceChildren(...content);
+  $("modal-body").replaceChildren(...content.filter(Boolean));
   $("modal").classList.remove("hidden");
   // Keyboard users land inside the dialog (phones: no keyboard pops up).
   if (!TOUCH) {
@@ -1312,7 +1318,7 @@ function closeModal() {
   const f = modalClosed;
   modalClosed = null;
   if (f) f();
-  if (wasOpen && $("modal").classList.contains("hidden") && modalOpener && document.contains(modalOpener)) {
+  if (!TOUCH && wasOpen && $("modal").classList.contains("hidden") && modalOpener && document.contains(modalOpener)) {
     modalOpener.focus();
   }
   if ($("modal").classList.contains("hidden")) modalOpener = null;
@@ -1458,7 +1464,7 @@ $("new-group-btn").addEventListener("click", () => {
     accepted.length ? el("div", {}, ...boxes) : el("p", { cls: "hint", text: L("Önce kişi eklemelisin.") }),
     create,
     el("p", { cls: "hint", text: L("Yönetici sensin. Üye listesi senin imzanla korunur; en fazla 32 üye.") }));
-  name.focus();
+  focusField(name);
 });
 
 $("chat-menu-btn").addEventListener("click", () => {
@@ -1584,7 +1590,7 @@ function renderSettings(section) {
   $("set-links").replaceChildren(...SECTIONS.map(([id, ic, label]) =>
     el("button", { cls: id === tab ? "on" : "", onclick: () => renderSettings(id) }, icon(ic, 17), L(label))));
   const pane = $("set-pane");
-  pane.replaceChildren(...PANES[section](state.settings));
+  pane.replaceChildren(...PANES[section](state.settings).filter(Boolean));
   $("set-pane").parentElement.scrollTop = 0;
 }
 
@@ -1825,7 +1831,7 @@ function askPassword(title, fn, hint) {
   } });
   pw.addEventListener("keydown", (ev) => ev.key === "Enter" && ok.click());
   showModal(title, hint ? el("p", { cls: "hint", text: hint }) : null, pw, err, ok);
-  pw.focus();
+  focusField(pw);
 }
 
 // Screenshots: allowed only on the first showing of the recovery words.
@@ -1888,7 +1894,7 @@ function showBackup() {
     el("label", { cls: "check" }, filesBox, el("span", { text: L("Fotoğrafları ve dosyaları da ekle") })),
     el("p", { cls: "warn", text: L("Yedek parolasını unutursan yedek açılamaz. Yedeği geri yükleyince şifreli oturumlar kendiliğinden yenilenir; eski yedek de güvenle kullanılabilir, ama yedekten sonraki mesajlar gelmez.") }),
     err, go);
-  acct.focus();
+  focusField(acct);
 }
 
 function showPanic() {
@@ -1923,7 +1929,7 @@ function showPanic() {
     el("p", { cls: "hint", text: L("Açılışta parola yerine panik parolası yazılırsa PipPop her şeyi sessizce siler ve bu parolayla boş, yeni bir hesap açar. Hiçbir uyarı göstermez; uygulama hiç kullanılmamış gibi görünür.") }),
     el("p", { cls: "warn", text: L("Silinen veriler geri gelmez (şifreli yedeğin ya da kurtarma kelimelerin yoksa). Panik parolasının ayarlanıp ayarlanmadığı dışarıdan anlaşılmaz.") }),
     acc, pp.p1, pp.meter, pp.p2, err, el("div", { cls: "row" }, set, clear));
-  acc.focus();
+  focusField(acc);
 }
 
 function showWipe() {
@@ -1995,16 +2001,16 @@ async function onEvent(e) {
     case "delivered":
       if (same(e.conversation, state.current)) {
         for (const id of e.ids) {
-          const meta = document.querySelector(`.msg[data-id="${id}"] .meta`);
-          if (meta && !meta.textContent.includes("✓✓")) meta.textContent = meta.textContent.replace("✓", "✓✓");
+          const ticks = document.querySelector(`.msg[data-id="${id}"] .ticks`);
+          if (ticks) ticks.textContent = "✓✓";
         }
       }
       break;
     case "attachment_progress":
       state.progress[e.message_id] = `${e.received}/${e.total}`;
       if (same(e.conversation, state.current)) {
-        const meta = document.querySelector(`.msg[data-id="${e.message_id}"] .meta`);
-        if (meta) meta.textContent = meta.textContent.replace(/ · \d+\/\d+$/, "") + ` · ${e.received}/${e.total}`;
+        const prog = document.querySelector(`.msg[data-id="${e.message_id}"] .prog`);
+        if (prog) prog.textContent = ` · ${e.received}/${e.total}`;
       }
       break;
     case "attachment_complete":
