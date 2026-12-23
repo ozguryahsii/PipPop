@@ -188,6 +188,51 @@ test("phone: the settings tabs all fit on screen", PHONE, async ({ page }) => {
   assert(fits, "the tab bar scrolls sideways");
 });
 
+// ───────────────────────────── archive ─────────────────────────────
+
+const archiveRows = (page) => page.evaluate(() => document.querySelectorAll("#set-pane ul.archived li").length);
+const askArchive = async (page, pw) => {
+  await page.evaluate(() => openSettings("privacy"));
+  assert((await archiveRows(page)) === 0, "archived chats are shown before the password");
+  await page.click("#archive-open");
+  await page.fill("#modal input[type=password]", pw);
+  await page.click("#modal button.primary");
+};
+
+test("the archive opens only with the account password", DESKTOP, async ({ page }) => {
+  await askArchive(page, "nope");
+  await page.waitForFunction(() => document.querySelector("#modal .error").textContent.length > 0);
+  assert((await archiveRows(page)) === 0, "a wrong password opened the archive");
+  await page.fill("#modal input[type=password]", "pw");
+  await page.click("#modal button.primary");
+  await page.waitForSelector("#set-pane ul.archived li");
+  // Unarchive one chat: it leaves the archive and comes back to the list.
+  await page.click("#set-pane ul.archived li .unarchive");
+  await page.waitForFunction(() => !document.querySelector("#set-pane ul.archived"));
+  const listed = await page.evaluate(() => [...document.querySelectorAll("#conv-list li")].some((li) => li.textContent.includes("Mehmet")));
+  assert(listed, "the unarchived chat is not back in the list");
+  // Leaving and coming back asks for the password again.
+  await page.evaluate(() => renderSettings("lock"));
+  await page.evaluate(() => renderSettings("archive"));
+  assert(!(await page.evaluate(() => state.archiveOpen)), "the archive stayed open after leaving it");
+});
+
+test("an archived chat opens from the archive", DESKTOP, async ({ page }) => {
+  await askArchive(page, "pw");
+  await page.waitForSelector("#set-pane ul.archived li");
+  await page.click("#set-pane ul.archived li");
+  await page.waitForFunction(() => !document.getElementById("main").classList.contains("hidden"));
+  const title = await page.evaluate(() => document.getElementById("chat-name").textContent);
+  assert(title.includes("Mehmet"), "the archived chat did not open: " + title);
+});
+
+test("the panic password opens an empty archive", DESKTOP, async ({ page }) => {
+  await askArchive(page, "panic");
+  await page.waitForFunction(() => document.getElementById("modal").classList.contains("hidden"));
+  await page.waitForSelector("#set-pane .note");
+  assert((await archiveRows(page)) === 0, "the archive still shows chats after the panic password");
+});
+
 // ───────────────────────────── runner ─────────────────────────────
 
 const only = process.argv[2];

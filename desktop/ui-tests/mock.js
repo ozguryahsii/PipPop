@@ -46,6 +46,12 @@
       if (a.action === "read") c.unread = 0;
       return null;
     },
+    // "pw" is the account password, "panic" the panic password.
+    unlock_archive: (a) => {
+      if (a.passphrase === "panic") for (const c of convs) c.archived = false;
+      else if (a.passphrase !== "pw") throw "Parola yanlış.";
+      return null;
+    },
     profile: () => ({ token: "PIP-ME", card: "pippop2.x", qr_svg: "<svg></svg>", onion: null }),
     "plugin:barcode-scanner|check_permissions": () => ({ camera: "granted" }),
     // The scan only ends when it is cancelled.

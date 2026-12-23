@@ -721,6 +721,35 @@ pub async fn conversation_action(
     .await
 }
 
+/// Opens the archived chats: asks for the account password. The panic
+/// password instead deletes every archived chat's messages and moves them
+/// back to the list, so the archive opens empty, as if it had never held
+/// anything. The answer is the same either way.
+#[tauri::command]
+pub async fn unlock_archive(state: S<'_>, passphrase: String) -> R<()> {
+    if !state.check_archive_password(&passphrase).await? {
+        return Ok(());
+    }
+    let removed = with_node(&state, |_, node, _| {
+        let e = &mut node.engine;
+        let archived: Vec<Conversation> = e
+            .conversations()
+            .into_iter()
+            .filter(|s| s.archived)
+            .map(|s| s.conversation)
+            .collect();
+        let mut removed = Vec::new();
+        for c in &archived {
+            removed.extend(e.clear_conversation(c));
+            e.set_archived(c, false);
+        }
+        Ok(removed)
+    })
+    .await?;
+    state.remove_files(&removed);
+    Ok(())
+}
+
 /// Photos are cleaned (EXIF/GPS removed, downscaled); then the file is
 /// sent and our copy kept.
 async fn send_bytes(

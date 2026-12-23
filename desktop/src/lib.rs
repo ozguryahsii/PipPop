@@ -180,6 +180,7 @@ pub fn run() {
             commands::set_timer,
             commands::delete_message,
             commands::clear_conversation,
+            commands::unlock_archive,
             commands::set_config,
             commands::receipts_enabled,
             commands::set_presence,

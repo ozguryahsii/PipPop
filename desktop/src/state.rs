@@ -427,6 +427,13 @@ impl Shared {
         }
     }
 
+    /// Checks the password that opens the archived chats. Returns `true`
+    /// when the panic password was given instead (the archive is then
+    /// emptied by the caller, without a word).
+    pub async fn check_archive_password(&self, passphrase: &str) -> Result<bool, String> {
+        Ok(matches!(self.attempt(passphrase, true).await?, Checked::Panic))
+    }
+
     /// Unlock with the account password (from the full lock or the screen
     /// lock). The panic password instead wipes everything and opens a new,
     /// empty account with it, without a word. Returns whether networking

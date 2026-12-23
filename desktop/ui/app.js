@@ -212,6 +212,7 @@ function clearSensitive() {
   $("conv-list").replaceChildren();
   $("requests").replaceChildren();
   $("set-pane").replaceChildren();
+  state.archiveOpen = false;
 }
 
 // Back to the list (on a phone the list and the chat take turns).
@@ -662,7 +663,7 @@ function convMenu(s) {
     await call("conversation_action", { conversation: conv, action });
     await refreshSidebar();
     if (done) toast(done);
-    if (state.settings && !$("settings").classList.contains("hidden")) renderSettings("privacy");
+    if (state.settings && !$("settings").classList.contains("hidden")) renderSettings(state.section || "privacy");
   };
   const item = (ic, label, fn, cls) => el("button", { cls: "sheet-btn" + (cls ? " " + cls : ""), onclick: fn }, icon(ic, 17), el("span", { text: label }));
   showModal(s.title,
@@ -1502,6 +1503,7 @@ $("settings-btn").addEventListener("click", () => openSettings("lock"));
 $("settings-back").append(icon("chevron-left", 14), el("span", { text: L("Sohbetlere dön") }));
 $("settings-back").lastChild.dataset.t = "Sohbetlere dön";
 $("settings-back").addEventListener("click", () => {
+  state.archiveOpen = false;
   $("set-pane").replaceChildren();
   showScreen("main");
 });
@@ -1516,11 +1518,29 @@ async function openSettings(section) {
 }
 
 function renderSettings(section) {
+  // The archive opens only after the password; leaving it locks it again.
+  if (section !== "archive") state.archiveOpen = false;
+  else if (!state.archiveOpen) section = "privacy";
+  state.section = section;
+  const tab = section === "archive" ? "privacy" : section;
   $("set-links").replaceChildren(...SECTIONS.map(([id, ic, label]) =>
-    el("button", { cls: id === section ? "on" : "", onclick: () => renderSettings(id) }, icon(ic, 17), L(label))));
+    el("button", { cls: id === tab ? "on" : "", onclick: () => renderSettings(id) }, icon(ic, 17), L(label))));
   const pane = $("set-pane");
   pane.replaceChildren(...PANES[section](state.settings));
   $("set-pane").parentElement.scrollTop = 0;
+}
+
+// The archived chats are behind the account password. The panic password
+// empties the archive (on the Rust side) and it opens as if it had always
+// been empty.
+function openArchive() {
+  askPassword(L("Arşivlenmiş sohbetler"), async (pw) => {
+    await invoke("unlock_archive", { passphrase: pw });
+    closeModal();
+    await refreshSidebar();
+    state.archiveOpen = true;
+    renderSettings("archive");
+  }, L("Arşivi açmak için hesap parolanı gir."));
 }
 
 // Archived chats: open one, or move it back to the list (long press or
@@ -1540,7 +1560,7 @@ function archivedList() {
       ev.stopPropagation();
       await call("conversation_action", { conversation: s.conversation, action: "unarchive" });
       await refreshSidebar();
-      renderSettings("privacy");
+      renderSettings("archive");
       toast(L("Sohbet arşivden çıkarıldı."));
     } }));
     list.append(li);
@@ -1579,6 +1599,12 @@ async function saveSecurity(patch) {
 }
 
 const PANES = {
+  archive: () => [
+    el("button", { cls: "link back", onclick: () => renderSettings("privacy") }, icon("chevron-left", 14), el("span", { text: L("Gizlilik") })),
+    ...head(L("Arşivlenmiş sohbetler"), L("Bir sohbete dokunarak aç; arşivde kalır. Listeye geri almak için \"Arşivden çıkar\".")),
+    archivedList(),
+  ],
+
   privacy: ({ st, receipts }) => [
     ...head(L("Gizlilik"), L("Bildirimler, okundu bilgisi, sesin ve arşivlenmiş sohbetler.")),
     group(
@@ -1601,7 +1627,8 @@ const PANES = {
         })),
     ),
     el("div", { cls: "lbl", text: L("Arşivlenmiş sohbetler") }),
-    archivedList(),
+    group(row(L("Arşivlenmiş sohbetler"), L("Listeden kaldırdığın sohbetler. Açmak için hesap parolan sorulur."),
+      el("button", { id: "archive-open", text: L("Aç"), onclick: openArchive }))),
     el("p", { cls: "note", text: L("Telefon, e-posta ya da isim istenmez. Kişilerin seni yalnızca token'ınla tanır.") }),
   ],
 
