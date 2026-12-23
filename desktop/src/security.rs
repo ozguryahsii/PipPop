@@ -85,6 +85,46 @@ pub struct Attempts {
     pub failures: u32,
     last_failure: u64,
     locked_until: u64,
+    /// Seconds since the device started, at the last failure. The system
+    /// clock can be moved forward; this clock cannot.
+    #[serde(default)]
+    uptime_at_failure: Option<u64>,
+}
+
+/// Seconds since the device started, sleep included, on a clock that
+/// changing the date does not move. `None` where we cannot read one.
+pub fn uptime() -> Option<u64> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let clock = libc::CLOCK_BOOTTIME;
+    // On Apple systems CLOCK_MONOTONIC keeps counting during sleep.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let clock = libc::CLOCK_MONOTONIC;
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
+    {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid, writable timespec.
+        if unsafe { libc::clock_gettime(clock, &mut ts) } == 0 && ts.tv_sec >= 0 {
+            return Some(ts.tv_sec as u64);
+        }
+        None
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )))]
+    {
+        None
+    }
 }
 
 impl Attempts {
@@ -107,13 +147,30 @@ impl Attempts {
     }
 
     /// Seconds until the next try is allowed. Turning the clock back does
-    /// not shorten the wait.
+    /// not shorten the wait, and (until the device restarts) neither does
+    /// moving it forward.
     pub fn wait_secs(&self, now: u64) -> u64 {
-        self.locked_until.saturating_sub(now.max(self.last_failure))
+        self.wait_secs_at(now, uptime())
+    }
+
+    fn wait_secs_at(&self, now: u64, uptime: Option<u64>) -> u64 {
+        let by_date = self.locked_until.saturating_sub(now.max(self.last_failure));
+        let lock = self.locked_until.saturating_sub(self.last_failure);
+        match (uptime, self.uptime_at_failure) {
+            // Same start of the device: the uptime clock says how long it
+            // really has been.
+            (Some(up), Some(at)) if up >= at => by_date.max(lock.saturating_sub(up - at)),
+            _ => by_date,
+        }
     }
 
     pub fn record_failure(&mut self, now: u64) {
+        self.record_failure_at(now, uptime());
+    }
+
+    fn record_failure_at(&mut self, now: u64, uptime: Option<u64>) {
         self.failures += 1;
+        self.uptime_at_failure = uptime;
         self.last_failure = now.max(self.last_failure);
         let wait = lock_secs(self.failures);
         if wait > 0 {
@@ -157,35 +214,50 @@ mod tests {
     }
 
     #[test]
+    fn moving_the_clock_forward_does_not_skip_the_wait() {
+        let mut a = Attempts::default();
+        let t = 1_800_000_000;
+        for _ in 0..3 {
+            a.record_failure_at(t, Some(1000));
+        }
+        // A year later by the date, but only a minute of real time.
+        assert_eq!(a.wait_secs_at(t + 365 * 86400, Some(1060)), 5 * 60 - 60);
+        // Really waited: free again.
+        assert_eq!(a.wait_secs_at(t + 300, Some(1300)), 0);
+        // After a restart only the date is left to go by.
+        assert_eq!(a.wait_secs_at(t + 300, Some(10)), 0);
+    }
+
+    #[test]
     fn waits_grow_with_wrong_passwords() {
         let mut a = Attempts::default();
         let t = 1_800_000_000;
-        a.record_failure(t);
-        a.record_failure(t);
-        assert_eq!(a.wait_secs(t), 0, "two mistakes are free");
-        a.record_failure(t);
-        assert_eq!(a.wait_secs(t), 5 * 60);
+        a.record_failure_at(t, None);
+        a.record_failure_at(t, None);
+        assert_eq!(a.wait_secs_at(t, None), 0, "two mistakes are free");
+        a.record_failure_at(t, None);
+        assert_eq!(a.wait_secs_at(t, None), 5 * 60);
         // The clock turned back does not help.
-        assert_eq!(a.wait_secs(t - 10_000), 5 * 60);
+        assert_eq!(a.wait_secs_at(t - 10_000, None), 5 * 60);
         let t = t + 5 * 60;
-        assert_eq!(a.wait_secs(t), 0);
+        assert_eq!(a.wait_secs_at(t, None), 0);
         for _ in 0..3 {
-            a.record_failure(t);
+            a.record_failure_at(t, None);
         }
-        assert_eq!(a.wait_secs(t), 30 * 60);
+        assert_eq!(a.wait_secs_at(t, None), 30 * 60);
         let t = t + 30 * 60;
         for _ in 0..3 {
-            a.record_failure(t);
+            a.record_failure_at(t, None);
         }
-        assert_eq!(a.wait_secs(t), 2 * 3600);
+        assert_eq!(a.wait_secs_at(t, None), 2 * 3600);
         let t = t + 2 * 3600;
         for _ in 0..3 {
-            a.record_failure(t);
+            a.record_failure_at(t, None);
         }
-        assert_eq!(a.wait_secs(t), 24 * 3600, "12th mistake");
+        assert_eq!(a.wait_secs_at(t, None), 24 * 3600, "12th mistake");
         let t = t + 24 * 3600;
-        a.record_failure(t);
-        assert_eq!(a.wait_secs(t), 24 * 3600, "and every one after it");
+        a.record_failure_at(t, None);
+        assert_eq!(a.wait_secs_at(t, None), 24 * 3600, "and every one after it");
         assert_eq!(
             wait_text(299),
             "Çok fazla yanlış deneme. 5 dakika sonra tekrar deneyebilirsin."

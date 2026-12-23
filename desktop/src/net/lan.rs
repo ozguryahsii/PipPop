@@ -121,7 +121,11 @@ fn source_of(ip: IpAddr) -> String {
 /// A short pause after an error, so a failing socket does not spin.
 async fn backoff(e: &std::io::Error) {
     // Out of file descriptors: wait longer for some to be freed.
-    let ms = if e.raw_os_error().is_some_and(|c| c == 23 || c == 24) { 1000 } else { 50 };
+    let ms = if e.raw_os_error().is_some_and(|c| c == 23 || c == 24) {
+        1000
+    } else {
+        50
+    };
     tokio::time::sleep(Duration::from_millis(ms)).await;
 }
 

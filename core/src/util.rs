@@ -96,3 +96,41 @@ mod tests {
         assert!(from_hex::<4>("zz").is_err());
     }
 }
+
+/// A byte sink that never leaves an old buffer behind uncleared: when it
+/// runs out of room it copies into a bigger one and wipes the old.
+pub struct ZeroizingWriter(pub zeroize::Zeroizing<Vec<u8>>);
+
+impl std::io::Write for ZeroizingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let need = self.0.len() + buf.len();
+        if need > self.0.capacity() {
+            let mut bigger =
+                zeroize::Zeroizing::new(Vec::with_capacity(need.max(self.0.capacity() * 2)));
+            bigger.extend_from_slice(&self.0);
+            // The old one is wiped when it is dropped here.
+            self.0 = bigger;
+        }
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod zeroizing_writer_tests {
+    use std::io::Write;
+
+    #[test]
+    fn grows_and_keeps_every_byte() {
+        let mut w = super::ZeroizingWriter(zeroize::Zeroizing::new(Vec::with_capacity(2)));
+        for i in 0..1000u32 {
+            w.write_all(&i.to_le_bytes()).unwrap();
+        }
+        assert_eq!(w.0.len(), 4000);
+        assert_eq!(&w.0[3996..], &999u32.to_le_bytes());
+    }
+}

@@ -52,7 +52,8 @@ async fn save_dialog(
     _filter: Option<(String, &[&str])>,
 ) -> Option<std::path::PathBuf> {
     use tauri::Manager;
-    let dir = app.path().document_dir().ok()?;
+    // A folder of our own, so "delete everything" can remove what we saved.
+    let dir = app.path().document_dir().ok()?.join("PipPop");
     std::fs::create_dir_all(&dir).ok()?;
     let path = std::path::Path::new(file_name);
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
@@ -94,11 +95,50 @@ fn safe_file_name(name: &str) -> String {
         .unwrap_or("")
         .trim()
         .trim_start_matches('.');
-    if base.is_empty() {
+    // Also no invisible format characters: a right-to-left override can
+    // make "photo\u{202E}gpj.exe" look like "photoexe.jpg".
+    let clean: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !is_format_char(*c))
+        .take(120)
+        .collect();
+    if clean.trim().is_empty() {
         t("dosya", "file")
     } else {
-        base.chars().filter(|c| !c.is_control()).take(120).collect()
+        clean
     }
+}
+
+/// Unicode "format" characters (bidi controls, zero-width marks).
+fn is_format_char(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{061C}' | '\u{180E}'
+        | '\u{200B}'..='\u{200F}'
+        | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{206F}'
+        | '\u{FEFF}'
+        | '\u{FFF9}'..='\u{FFFB}')
+}
+
+/// The name to save a received file under. The sender chooses name and
+/// type; when the bytes show what the file really is, that decides the
+/// extension, so a program cannot be saved as "photo.jpg"'s look-alike.
+fn save_name(name: &str, data: &[u8]) -> String {
+    let name = safe_file_name(name);
+    let Some(kind) = infer::get(data) else {
+        return name;
+    };
+    let path = std::path::Path::new(&name);
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(kind.extension()))
+    {
+        return name;
+    }
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
+    format!("{stem}.{}", kind.extension())
 }
 
 fn backup_filter() -> Option<(String, &'static [&'static str])> {
@@ -633,6 +673,7 @@ pub async fn open_view_once(state: S<'_>, conversation: Conversation, id: String
             conversation: conversation.clone(),
             id: id.clone(),
             attachment_id: Some(attachment_id),
+            mine: false,
         }]);
         data.ok_or_else(|| t("Fotoğraf bulunamadı.", "Photo not found."))
     })
@@ -763,7 +804,10 @@ async fn send_bytes(
         .map(|k| k.mime_type().to_owned())
         .unwrap_or_else(|| "application/octet-stream".into());
     // Photos: strip EXIF/GPS and downscale before anything leaves the device.
-    let prepared = if matches!(mime.as_str(), "image/jpeg" | "image/png" | "image/webp") {
+    let prepared = if matches!(
+        mime.as_str(),
+        "image/jpeg" | "image/png" | "image/webp" | "image/tiff"
+    ) {
         let photo = tokio::task::spawn_blocking(move || pippop_core::media::prepare_photo(&data))
             .await
             .map_err(|e| e.to_string())?
@@ -836,7 +880,7 @@ pub async fn save_attachment(
         })
     })
     .await?;
-    let Some(dest) = save_dialog(&app, &safe_file_name(&name), None).await else {
+    let Some(dest) = save_dialog(&app, &save_name(&name, &data), None).await else {
         return Ok(false);
     };
     tokio::fs::write(dest, data)
@@ -991,10 +1035,14 @@ use crate::security::require_strong;
 pub async fn export_backup(
     app: AppHandle,
     state: S<'_>,
+    passphrase: String,
     file_name: String,
     backup_password: String,
     include_files: bool,
 ) -> R<bool> {
+    // The backup holds the whole identity: like the recovery words, only
+    // whoever knows the account password may take it.
+    state.check_password(&passphrase).await?;
     check_new_password(&backup_password)?;
     let Some(dest) = save_dialog(&app, &safe_file_name(&file_name), backup_filter()).await else {
         return Ok(false);
@@ -1102,4 +1150,25 @@ pub async fn wipe_everything(app: tauri::AppHandle, state: S<'_>, passphrase: St
     state.check_password(&passphrase).await?;
     state.wipe().await;
     app.restart();
+}
+
+#[cfg(test)]
+mod file_name_tests {
+    use super::{safe_file_name, save_name};
+
+    #[test]
+    fn bidi_and_zero_width_characters_are_removed() {
+        assert_eq!(safe_file_name("photo\u{202E}gpj.exe"), "photogpj.exe");
+        assert_eq!(safe_file_name("../a\u{200B}b.txt"), "ab.txt");
+    }
+
+    #[test]
+    fn the_content_decides_the_extension() {
+        let png = [
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, b'I', b'H', b'D', b'R',
+        ];
+        assert_eq!(save_name("picture.exe", &png), "picture.png");
+        assert_eq!(save_name("picture.PNG", &png), "picture.PNG");
+        assert_eq!(save_name("notes.txt", b"just text"), "notes.txt");
+    }
 }

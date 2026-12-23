@@ -117,7 +117,10 @@ impl PeerState {
         let elapsed = now.saturating_sub(self.serve_refill);
         if elapsed > 0 {
             let add = (elapsed as usize).saturating_mul(config.serve_refill_bytes_per_sec);
-            self.serve_bytes = self.serve_bytes.saturating_add(add).min(config.serve_burst_bytes);
+            self.serve_bytes = self
+                .serve_bytes
+                .saturating_add(add)
+                .min(config.serve_burst_bytes);
             self.serve_refill = now;
         }
     }
@@ -440,7 +443,10 @@ impl Router {
                         }
                     }
                     if self.store.contains_key(&packet.id) {
-                        self.peers.get_mut(&peer).expect("inserted above").know(packet.id);
+                        self.peers
+                            .get_mut(&peer)
+                            .expect("inserted above")
+                            .know(packet.id);
                     }
                     return out;
                 }
@@ -455,7 +461,10 @@ impl Router {
                     return out;
                 }
                 source.contributed += packet.body.len();
-                self.peers.get_mut(&peer).expect("inserted above").know(packet.id);
+                self.peers
+                    .get_mut(&peer)
+                    .expect("inserted above")
+                    .know(packet.id);
                 self.seen.insert(packet.id, packet.expires_at);
                 let id = packet.id;
                 out.new_packets.push(packet.clone());
@@ -512,7 +521,10 @@ impl Router {
             .filter(|p| !self.pinned.contains(&p.id))
             .map(|p| {
                 let arrived = self.arrived.get(&p.id).copied().unwrap_or(0);
-                (p.expires_at.min(arrived.saturating_add(DEFAULT_TTL_SECS)), p.id)
+                (
+                    p.expires_at.min(arrived.saturating_add(DEFAULT_TTL_SECS)),
+                    p.id,
+                )
             })
             .collect();
         by_expiry.sort_unstable();
@@ -701,7 +713,10 @@ mod tests {
         for link in 0..4 {
             r.connect_from(link, "lan:10.0.0.7", NOW);
             for _ in 0..2 {
-                taken += r.handle(link, MeshMessage::Packet(packet()), NOW).new_packets.len();
+                taken += r
+                    .handle(link, MeshMessage::Packet(packet()), NOW)
+                    .new_packets
+                    .len();
             }
             r.disconnect(link);
         }
@@ -759,8 +774,16 @@ mod tests {
         honest.hops_left = 255;
         let out = r.handle(3, MeshMessage::Packet(honest), NOW);
         // The honest copy brings the hops back and the packet is passed on.
-        assert!(out.send.iter().any(|(to, m)| *to == 2 && matches!(m, MeshMessage::Have(_))));
-        let stored = r.export_packets().into_iter().find(|q| q.id == p.id).unwrap();
+        assert!(
+            out.send
+                .iter()
+                .any(|(to, m)| *to == 2 && matches!(m, MeshMessage::Have(_)))
+        );
+        let stored = r
+            .export_packets()
+            .into_iter()
+            .find(|q| q.id == p.id)
+            .unwrap();
         assert_eq!(stored.hops_left, DEFAULT_HOPS - 1);
     }
 

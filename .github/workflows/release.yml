@@ -5,6 +5,10 @@ name: installers
 
 on:
   push:
+    # Never from Dependabot's branches: their unreviewed updates must not
+    # end up in installers named like the real ones.
+    branches-ignore:
+      - "dependabot/**"
     paths:
       - "core/**"
       - "desktop/**"

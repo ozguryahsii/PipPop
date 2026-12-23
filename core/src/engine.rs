@@ -32,6 +32,24 @@ const GROUP_ROTATE_AFTER_SECS: u64 = 7 * 24 * 3600;
 const MAX_PENDING: usize = 1000;
 /// About 12 MB of chunks that arrived before their manifest.
 const MAX_ORPHAN_CHUNKS: usize = 400;
+/// Chunks waiting for their manifest are dropped after this long.
+const ORPHAN_TTL_SECS: u64 = 6 * 3600;
+/// Deferred packets for groups we do not know, and decrypted messages
+/// waiting for a group, per sender: enough for honest reordering on the
+/// mesh, too few to push other deferred messages out.
+const MAX_PENDING_UNKNOWN_GROUP: usize = 200;
+const MAX_PENDING_PER_SENDER: usize = 50;
+/// Groups and contacts that come only from groups: limits on what other
+/// people's group states can make us store.
+const MAX_GROUPS: usize = 200;
+const MAX_GROUP_ONLY_CONTACTS: usize = 2000;
+/// Group keys kept per member and group (older ones are dropped).
+const MAX_INBOUND_SESSIONS_PER_MEMBER: usize = 4;
+/// New encrypted sessions others may open with us per day: per contact,
+/// and from strangers all together. Each one takes a place in the replay
+/// memory; these limits keep anyone from flushing it quickly.
+const MAX_NEW_SESSIONS_PER_CONTACT_PER_DAY: u32 = 10;
+const MAX_NEW_STRANGER_SESSIONS_PER_DAY: u32 = 300;
 const STATE_VERSION: u32 = 1;
 /// Contact requests kept at once; the oldest goes when a new one arrives.
 const MAX_REQUESTS: usize = 50;
@@ -156,6 +174,9 @@ pub struct RemovedMessage {
     pub id: String,
     /// Delete the stored file too, if the app kept one.
     pub attachment_id: Option<String>,
+    /// It was our own message (only then can it still be on its way).
+    #[serde(default)]
+    pub mine: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -362,6 +383,8 @@ struct Group {
     outbound: Option<OutboundGroup>,
     /// Keyed by "<sender identity hex>:<session id>".
     inbound: HashMap<String, InboundGroupSession>,
+    /// The order in which inbound keys arrived (oldest first; not saved).
+    inbound_order: Vec<String>,
     /// Members who announced they left (until the admin publishes a new state).
     left: HashSet<[u8; 32]>,
 }
@@ -426,7 +449,8 @@ pub struct Engine {
     /// Archived / muted / read state per conversation key.
     meta: BTreeMap<String, ConvMeta>,
     assemblies: HashMap<AttachmentId, AssemblyEntry>,
-    orphan_chunks: Vec<EncryptedChunk>,
+    /// Chunks that came before their manifest, with when they came.
+    orphan_chunks: Vec<(EncryptedChunk, u64)>,
     pending: Vec<Pending>,
     pub settings: Settings,
     /// Our messages not yet confirmed by their recipients, with the packets
@@ -436,12 +460,19 @@ pub struct Engine {
     /// While sending a message: which packets went to whom.
     tracking: Option<Vec<(Token, PacketId)>>,
     /// The packet being opened right now, and the receipts we sent for
-    /// earlier packets, so a re-sent copy can be answered again. Not saved.
+    /// earlier packets, so a re-sent copy can be answered once more.
     current_packet: Option<PacketId>,
     acks: HashMap<PacketId, (Token, MessageId)>,
     ack_order: VecDeque<PacketId>,
     used_prekeys: Memory<[u8; 32]>,
     buried: Memory<String>,
+    /// Identity keys of contact requests that newer requests pushed out
+    /// (not saved): their next first message makes a request again.
+    evicted_requests: HashSet<[u8; 32]>,
+    /// New sessions opened with us today: per identity key, and the total
+    /// from strangers (not saved).
+    session_budget: HashMap<[u8; 32], (u64, u32)>,
+    stranger_budget: (u64, u32),
 }
 
 /// One message on its way to one recipient.
@@ -497,6 +528,9 @@ impl Engine {
             ack_order: VecDeque::new(),
             used_prekeys: Memory::new(MAX_USED_PREKEYS),
             buried: Memory::new(MAX_BURIED),
+            evicted_requests: HashSet::new(),
+            session_budget: HashMap::new(),
+            stranger_budget: (0, 0),
         }
     }
 
@@ -532,6 +566,14 @@ impl Engine {
 
     fn upsert_contact(&mut self, card: ContactCard, status: ContactStatus, now: u64) -> Token {
         let token = card.token();
+        // One identity key belongs to one contact. A second card claiming a
+        // known identity key (copied from someone's public card) must never
+        // take over that contact's messages.
+        if let Some(existing) = self.by_identity_key.get(&card.identity_key)
+            && *existing != token
+        {
+            return existing.clone();
+        }
         if !self.contacts.contains_key(&token) {
             self.by_identity_key
                 .insert(card.identity_key, token.clone());
@@ -780,7 +822,13 @@ impl Engine {
     }
 
     fn forget_outbox(&mut self, removed: &[RemovedMessage]) {
-        let ids: HashSet<&str> = removed.iter().map(|r| r.id.as_str()).collect();
+        // Ids are chosen by the sender: someone else's message with the
+        // same id as one of ours must not stop ours from being delivered.
+        let ids: HashSet<&str> = removed
+            .iter()
+            .filter(|r| r.mine)
+            .map(|r| r.id.as_str())
+            .collect();
         self.outbox.retain(|o| !ids.contains(o.msg.as_str()));
     }
 
@@ -1123,6 +1171,7 @@ impl Engine {
                 state: state.clone(),
                 outbound: None,
                 inbound: HashMap::new(),
+                inbound_order: Vec::new(),
                 left: HashSet::new(),
             },
         );
@@ -1168,7 +1217,11 @@ impl Engine {
                 continue;
             }
             let token = self.upsert_contact(card.clone(), ContactStatus::GroupOnly, now);
-            packets.push(self.direct_packet(&token, DirectBody::GroupState(state.clone()), now)?);
+            // A blocked (or otherwise unreachable) member must not stop the
+            // others from learning about the change.
+            if let Ok(p) = self.direct_packet(&token, DirectBody::GroupState(state.clone()), now) {
+                packets.push(p);
+            }
         }
         Ok(packets)
     }
@@ -1230,15 +1283,38 @@ impl Engine {
         let mut packets = Vec::new();
         for card in recipients {
             let token = card.token();
-            packets.push(self.direct_packet(
-                &token,
-                DirectBody::GroupLeave { group_id: gid },
-                now,
-            )?);
+            if let Ok(p) = self.direct_packet(&token, DirectBody::GroupLeave { group_id: gid }, now)
+            {
+                packets.push(p);
+            }
         }
         self.groups.remove(&gid);
         self.meta.remove(&Conversation::Group(hex(&gid)).key());
+        self.forget_unused_group_contacts();
         Ok(packets)
+    }
+
+    /// Contacts we only knew from groups we are no longer in.
+    fn forget_unused_group_contacts(&mut self) {
+        let unused: Vec<Token> = self
+            .contacts
+            .iter()
+            .filter(|(_, c)| {
+                c.status == ContactStatus::GroupOnly
+                    && !self
+                        .groups
+                        .values()
+                        .any(|g| g.state.is_member(&c.card.identity_key))
+                    && self
+                        .messages
+                        .get(&Conversation::Direct(c.card.token()).key())
+                        .is_none_or(|v| v.is_empty())
+            })
+            .map(|(t, _)| t.clone())
+            .collect();
+        for t in unused {
+            let _ = self.remove_contact(&t);
+        }
     }
 
     fn group_recipients(&self, gid: &GroupId) -> Result<Vec<ContactCard>> {
@@ -1532,9 +1608,24 @@ impl Engine {
     }
 
     fn forget_assemblies(&mut self, removed: &[RemovedMessage]) {
-        let ids: HashSet<&str> = removed.iter().map(|r| r.id.as_str()).collect();
+        let ids: HashSet<(String, &str)> = removed
+            .iter()
+            .map(|r| (r.conversation.key(), r.id.as_str()))
+            .collect();
         self.assemblies
-            .retain(|_, a| !ids.contains(a.message_id.as_str()));
+            .retain(|_, a| !ids.contains(&(a.conversation.key(), a.message_id.as_str())));
+    }
+
+    /// An attachment id (chosen by its sender) already used by a stored
+    /// message or a download in progress. Files are kept under this id, so a
+    /// second message with it could replace, hide or delete the first one's
+    /// file.
+    fn attachment_id_in_use(&self, id: &[u8; 16]) -> bool {
+        let id_hex = hex(id);
+        self.assemblies.contains_key(id)
+            || self.messages.values().flatten().any(|m| {
+                matches!(&m.content, MessageContent::Attachment { attachment_id, .. } if *attachment_id == id_hex)
+            })
     }
 
     // ──────────────────────────── tor / summaries ────────────────────────────
@@ -1690,7 +1781,10 @@ impl Engine {
         // A renewed copy of a message we already have: our receipt must have
         // been lost, so confirm it again (the message itself cannot be
         // decrypted twice).
-        if let Some((token, id)) = self.acks.get(&packet.id).cloned() {
+        // Only once: anyone can re-wrap an old body, and a receipt for each
+        // copy would show who the recipient is.
+        if let Some((token, id)) = self.acks.remove(&packet.id) {
+            self.ack_order.retain(|p| *p != packet.id);
             self.receipt_to(&token, id, true, now, &mut out);
             return Some(out);
         }
@@ -1705,6 +1799,35 @@ impl Engine {
     }
 
     fn defer(&mut self, p: Pending) {
+        // Anyone can send packets for a group we do not know, and a stranger
+        // with a session can send group payloads: those get small quotas of
+        // their own, so they cannot push out other deferred messages.
+        match &p {
+            Pending::Inner {
+                inner: Inner::Group { group_id, .. },
+                ..
+            } if !self.groups.contains_key(group_id) => {
+                let unknown = self
+                    .pending
+                    .iter()
+                    .filter(|q| matches!(q, Pending::Inner { inner: Inner::Group { group_id: g, .. }, .. } if !self.groups.contains_key(g)))
+                    .count();
+                if unknown >= MAX_PENDING_UNKNOWN_GROUP {
+                    return;
+                }
+            }
+            Pending::Payload { from, .. } => {
+                let theirs = self
+                    .pending
+                    .iter()
+                    .filter(|q| matches!(q, Pending::Payload { from: f, .. } if f == from))
+                    .count();
+                if theirs >= MAX_PENDING_PER_SENDER {
+                    return;
+                }
+            }
+            _ => {}
+        }
         if self.pending.len() >= MAX_PENDING {
             self.pending.remove(0);
         }
@@ -1805,6 +1928,13 @@ impl Engine {
                 }
             }
             if plaintext.is_none()
+                && matches!(message, OlmMessage::PreKey(_))
+                && !self.take_session_budget(sender, false, now)
+            {
+                return Decrypted::Drop;
+            }
+            let contact = self.contacts.get_mut(&token).expect("index in sync");
+            if plaintext.is_none()
                 && let OlmMessage::PreKey(pre) = message
                 && let Ok(r) = self.identity.account.create_inbound_session(
                     SessionConfig::version_1(),
@@ -1837,10 +1967,18 @@ impl Engine {
             Decrypted::Payload(payload.body)
         } else {
             // A stranger (or a fellow group member) writing for the first time.
+            // Until we answer, every message from them is a first (pre-key)
+            // message; anything else from an unknown key can never be opened.
             let OlmMessage::PreKey(pre) = message else {
-                return Decrypted::NotYet;
+                return Decrypted::Drop;
             };
-            if self.used_prekeys.contains(&prekey_key(pre)) {
+            // A request that was pushed out by newer ones may come back once
+            // with its own first message.
+            let returning = self.evicted_requests.remove(&sender);
+            if self.used_prekeys.contains(&prekey_key(pre)) && !returning {
+                return Decrypted::Drop;
+            }
+            if !self.take_session_budget(sender, true, now) {
                 return Decrypted::Drop;
             }
             let Ok(r) = self.identity.account.create_inbound_session(
@@ -1886,6 +2024,34 @@ impl Engine {
         }
     }
 
+    /// May `sender` open one more session with us today? Counts it if so.
+    fn take_session_budget(&mut self, sender: [u8; 32], stranger: bool, now: u64) -> bool {
+        let day = now / 86_400;
+        if stranger {
+            if self.stranger_budget.0 != day {
+                self.stranger_budget = (day, 0);
+            }
+            if self.stranger_budget.1 >= MAX_NEW_STRANGER_SESSIONS_PER_DAY {
+                return false;
+            }
+        }
+        if self.session_budget.len() > 10_000 {
+            self.session_budget.retain(|_, (d, _)| *d == day);
+        }
+        let entry = self.session_budget.entry(sender).or_insert((day, 0));
+        if entry.0 != day {
+            *entry = (day, 0);
+        }
+        if entry.1 >= MAX_NEW_SESSIONS_PER_CONTACT_PER_DAY {
+            return false;
+        }
+        entry.1 += 1;
+        if stranger {
+            self.stranger_budget.1 += 1;
+        }
+        true
+    }
+
     /// Keep at most [`MAX_REQUESTS`] contact requests: the oldest goes.
     fn make_room_for_request(&mut self) {
         let mut requests: Vec<(u64, Token)> = self
@@ -1899,6 +2065,12 @@ impl Engine {
         }
         requests.sort();
         for (_, t) in requests.iter().take(requests.len() + 1 - MAX_REQUESTS) {
+            if let Some(c) = self.contacts.get(t) {
+                if self.evicted_requests.len() >= MAX_REQUESTS * 20 {
+                    self.evicted_requests.clear();
+                }
+                self.evicted_requests.insert(c.card.identity_key);
+            }
             let removed = self.drop_request(t);
             self.bury(&removed);
         }
@@ -2076,7 +2248,7 @@ impl Engine {
                 // They have it: stop carrying those packets for them.
                 self.outbox
                     .retain(|o| !(o.to == token && ids.contains(&o.msg)));
-                self.confirm_group_messages(&ids, out);
+                self.confirm_group_messages(&token, &ids, out);
                 let mut confirmed = Vec::new();
                 if let Some(list) = self.messages.get_mut(&conversation.key()) {
                     for m in list
@@ -2104,17 +2276,35 @@ impl Engine {
                 let Some(group) = self.groups.get_mut(&group_id) else {
                     return Handled::Defer;
                 };
-                if !group.state.is_member(&from) {
+                if !group.state.is_member(&from) || group.left.contains(&from) {
                     return Handled::Done;
                 }
                 let Ok(key) = SessionKey::from_bytes(&session_key) else {
                     return Handled::Done;
                 };
                 let inbound = InboundGroupSession::new(&key, MegolmConfig::version_1());
-                group
-                    .inbound
-                    .entry(format!("{}:{}", hex(&from), inbound.session_id()))
-                    .or_insert(inbound);
+                let prefix = format!("{}:", hex(&from));
+                let name = format!("{prefix}{}", inbound.session_id());
+                if !group.inbound.contains_key(&name) {
+                    // Keep only the newest few keys of each member.
+                    let mut theirs: Vec<String> = group
+                        .inbound
+                        .keys()
+                        .filter(|k| k.starts_with(&prefix))
+                        .cloned()
+                        .collect();
+                    while theirs.len() >= MAX_INBOUND_SESSIONS_PER_MEMBER {
+                        let k = group.inbound_order.iter().position(|o| theirs.contains(o));
+                        let old = match k {
+                            Some(i) => group.inbound_order.remove(i),
+                            None => theirs[0].clone(),
+                        };
+                        group.inbound.remove(&old);
+                        theirs.retain(|t| *t != old);
+                    }
+                    group.inbound_order.push(name.clone());
+                    group.inbound.insert(name, inbound);
+                }
             }
             DirectBody::GroupLeave { group_id } => {
                 let Some(group) = self.groups.get_mut(&group_id) else {
@@ -2190,13 +2380,20 @@ impl Engine {
     }
 
     /// Our group messages whose every recipient has now confirmed them.
-    fn confirm_group_messages(&mut self, ids: &HashSet<String>, out: &mut Outcome) {
+    fn confirm_group_messages(&mut self, from: &Token, ids: &HashSet<String>, out: &mut Outcome) {
         let waiting: HashSet<&str> = self.outbox.iter().map(|o| o.msg.as_str()).collect();
+        // Only a member of the group can confirm one of its messages.
+        let member_of: HashSet<String> = self
+            .groups
+            .iter()
+            .filter(|(_, g)| g.state.members.iter().any(|c| &c.token() == from))
+            .map(|(gid, _)| hex(gid))
+            .collect();
         for list in self.messages.values_mut() {
             let mut confirmed = Vec::new();
             for m in list.iter_mut().filter(|m| {
                 m.from.is_none()
-                    && matches!(m.conversation, Conversation::Group(_))
+                    && matches!(&m.conversation, Conversation::Group(g) if member_of.contains(g))
                     && ids.contains(&m.id)
                     && !waiting.contains(m.id.as_str())
                     && m.status == MessageStatus::Sent
@@ -2274,8 +2471,38 @@ impl Engine {
         {
             return;
         }
+        // A member card that claims a known identity key under another
+        // token (or ours) is forged: the whole state is refused.
+        let my_token = self.my_token();
+        if state.members.iter().any(|c| {
+            (c.identity_key == me && c.token() != my_token)
+                || self
+                    .by_identity_key
+                    .get(&c.identity_key)
+                    .is_some_and(|t| *t != c.token())
+        }) {
+            return;
+        }
+        // Limits on what group states can make us store.
+        if !self.groups.contains_key(&gid) && self.groups.len() >= MAX_GROUPS {
+            return;
+        }
+        let group_only = self
+            .contacts
+            .values()
+            .filter(|c| c.status == ContactStatus::GroupOnly)
+            .count();
+        let new_cards = state
+            .members
+            .iter()
+            .filter(|c| c.identity_key != me && !self.contacts.contains_key(&c.token()))
+            .count();
+        if group_only + new_cards > MAX_GROUP_ONLY_CONTACTS {
+            return;
+        }
         if !state.is_member(&me) {
             if self.groups.remove(&gid).is_some() {
+                self.forget_unused_group_contacts();
                 out.events.push(Event::GroupRemoved {
                     group_id: hex(&gid),
                 });
@@ -2305,6 +2532,7 @@ impl Engine {
                         state,
                         outbound: None,
                         inbound: HashMap::new(),
+                        inbound_order: Vec::new(),
                         left: HashSet::new(),
                     },
                 );
@@ -2462,6 +2690,9 @@ impl Engine {
         if view_once && !manifest.mime.starts_with("image/") {
             return;
         }
+        if self.attachment_id_in_use(&manifest.id) {
+            return;
+        }
         let Ok(assembler) = Assembler::new(manifest.clone()) else {
             return;
         };
@@ -2520,19 +2751,28 @@ impl Engine {
         // Chunks that overtook their manifest on the mesh.
         let (early, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.orphan_chunks)
             .into_iter()
-            .partition(|c| c.attachment_id == manifest.id);
+            .partition(|(c, _)| c.attachment_id == manifest.id);
         self.orphan_chunks = rest;
-        for c in early {
+        for (c, _) in early {
             self.handle_chunk(c, out);
         }
     }
 
     fn handle_chunk(&mut self, chunk: EncryptedChunk, out: &mut Outcome) {
         let Some(entry) = self.assemblies.get_mut(&chunk.attachment_id) else {
+            // Chunks carry no sender, so anyone can send them: keep them a
+            // while only, and when full push out a random one (not always
+            // the oldest, which would let a flood wipe out the real ones).
+            let now = crate::util::unix_now();
+            self.orphan_chunks
+                .retain(|(_, at)| at + ORPHAN_TTL_SECS > now);
             if self.orphan_chunks.len() >= MAX_ORPHAN_CHUNKS {
-                self.orphan_chunks.remove(0);
+                let i = crate::util::random_array::<4>()
+                    .map(|b| u32::from_le_bytes(b) as usize % self.orphan_chunks.len())
+                    .unwrap_or(0);
+                self.orphan_chunks.swap_remove(i);
             }
-            self.orphan_chunks.push(chunk);
+            self.orphan_chunks.push((chunk, now));
             return;
         };
         let Ok(complete) = entry.assembler.add(&chunk) else {
@@ -2625,7 +2865,7 @@ impl Engine {
                     message_id: a.message_id.clone(),
                 })
                 .collect(),
-            orphan_chunks: self.orphan_chunks.clone(),
+            orphan_chunks: self.orphan_chunks.iter().map(|(c, _)| c.clone()).collect(),
             pending: self.pending.clone(),
             settings: self.settings,
             outbox: self.outbox.clone(),
@@ -2637,7 +2877,11 @@ impl Engine {
             used_prekeys: self.used_prekeys.to_vec(),
             buried: self.buried.to_vec(),
         };
-        Zeroizing::new(serde_json::to_vec(&state).expect("state serialises"))
+        // Written into a buffer that is wiped when it has to grow, so no
+        // freed copy of the keys stays behind in memory.
+        let mut out = crate::util::ZeroizingWriter(Zeroizing::new(Vec::with_capacity(64 * 1024)));
+        serde_json::to_writer(&mut out, &state).expect("state serialises");
+        out.0
     }
 
     pub fn import_state(bytes: &[u8]) -> Result<Self> {
@@ -2683,6 +2927,7 @@ impl Engine {
                         .into_iter()
                         .map(|(k, p)| (k, InboundGroupSession::from_pickle(p)))
                         .collect(),
+                    inbound_order: Vec::new(),
                     left: g.left.into_iter().collect(),
                 },
             );
@@ -2701,7 +2946,12 @@ impl Engine {
                 },
             );
         }
-        engine.orphan_chunks = state.orphan_chunks;
+        let loaded = crate::util::unix_now();
+        engine.orphan_chunks = state
+            .orphan_chunks
+            .into_iter()
+            .map(|c| (c, loaded))
+            .collect();
         engine.pending = state.pending;
         engine.settings = state.settings;
         for (p, t, m) in state.acks {
@@ -2755,6 +3005,7 @@ fn removed_of(m: &StoredMessage) -> RemovedMessage {
             MessageContent::Attachment { attachment_id, .. } => Some(attachment_id.clone()),
             _ => None,
         },
+        mine: m.from.is_none(),
     }
 }
 
@@ -2826,4 +3077,43 @@ struct AssemblyStore {
     assembler: Assembler,
     conversation: Conversation,
     message_id: String,
+}
+
+#[cfg(test)]
+mod identity_index_tests {
+    use super::*;
+
+    #[test]
+    fn a_second_card_with_a_known_identity_key_does_not_take_over() {
+        let mut me = Engine::new();
+        let bob = Engine::new();
+        let mallory = Engine::new();
+        let bob_card = ContactCard::decode(&bob.my_card()).unwrap();
+        let bt = me.upsert_contact(bob_card.clone(), ContactStatus::Accepted, 1);
+        let mut forged = ContactCard::decode(&mallory.my_card()).unwrap();
+        forged.identity_key = bob_card.identity_key;
+        let got = me.upsert_contact(forged.clone(), ContactStatus::GroupOnly, 2);
+        assert_eq!(got, bt, "the known contact keeps the identity key");
+        assert_eq!(me.by_identity_key[&bob_card.identity_key], bt);
+        assert!(!me.contacts.contains_key(&forged.token()));
+    }
+
+    #[test]
+    fn orphan_chunks_are_kept_for_a_while_only() {
+        let mut me = Engine::new();
+        let mut out = Outcome::default();
+        for i in 0..(MAX_ORPHAN_CHUNKS + 50) {
+            let mut id = [0u8; 16];
+            id[..8].copy_from_slice(&(i as u64).to_le_bytes());
+            me.handle_chunk(
+                EncryptedChunk {
+                    attachment_id: id,
+                    index: 0,
+                    data: vec![0; 8],
+                },
+                &mut out,
+            );
+        }
+        assert_eq!(me.orphan_chunks.len(), MAX_ORPHAN_CHUNKS);
+    }
 }

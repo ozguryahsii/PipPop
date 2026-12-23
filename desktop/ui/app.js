@@ -42,24 +42,51 @@ if (IOS) {
 
 // iPhone screenshot guard (see desktop/src/ios_privacy.rs). Always on;
 // there is no switch. Apple does not document the trick it uses, so it must
-// prove that taps still arrive: each start with the guard on counts as a
-// miss until the first tap, and only after three starts in a row without a
-// tap does this iPhone leave the guard off (an app that cannot be tapped
-// would be useless). Typing alone does not count: the keyboard is not part
-// of the page.
+// prove that taps still arrive: a start with the guard on counts as a miss
+// only when the page was in front for a while and got no tap, and only
+// after three such starts in a row does this iPhone leave the guard off (an
+// app that cannot be tapped would be useless). Even then it is tried again
+// every few starts, so starting the app a few times without touching it
+// cannot switch it off for good. Typing alone does not count: the keyboard
+// is not part of the page.
 const SHOT_MISSES = "shotGuardMisses";
+const SHOT_STARTS_OFF = "shotGuardStartsOff";
+const SHOT_MISS_AFTER_MS = 8000;
+const SHOT_RETRY_EVERY = 5;
+const shotMisses = () => Number(localStorage.getItem(SHOT_MISSES) || 0);
 const shotGuard = {
-  on: () => IOS && Number(localStorage.getItem(SHOT_MISSES) || 0) < 3,
+  on: () => IOS && shotMisses() < 3,
   failed: () => IOS && !shotGuard.on(),
   // `start`: the first switch-on of this start, the one that is counted.
   async apply(on, start) {
     if (on && start) {
-      localStorage.setItem(SHOT_MISSES, String(Number(localStorage.getItem(SHOT_MISSES) || 0) + 1));
+      let timer = null;
+      let shown = 0;
+      const arm = () => {
+        clearTimeout(timer);
+        if (document.visibilityState !== "visible") return;
+        timer = setTimeout(() => {
+          localStorage.setItem(SHOT_MISSES, String(shotMisses() + 1));
+          stop();
+        }, SHOT_MISS_AFTER_MS - shown);
+      };
+      const since = { t: Date.now() };
+      const vis = () => {
+        if (document.visibilityState === "visible") { since.t = Date.now(); arm(); }
+        else { shown += Date.now() - since.t; clearTimeout(timer); }
+      };
       const tapped = () => {
         localStorage.setItem(SHOT_MISSES, "0");
+        stop();
+      };
+      const stop = () => {
+        clearTimeout(timer);
+        document.removeEventListener("visibilitychange", vis);
         for (const ev of ["touchstart", "pointerdown"]) document.removeEventListener(ev, tapped, true);
       };
       for (const ev of ["touchstart", "pointerdown"]) document.addEventListener(ev, tapped, true);
+      document.addEventListener("visibilitychange", vis);
+      arm();
     }
     return invoke("set_screen_guard", { on }).catch(() => false);
   },
@@ -69,6 +96,17 @@ if (IOS) {
   // behind: forget it, the guard is no longer optional.
   localStorage.removeItem("shotGuard");
   localStorage.removeItem("shotGuardPending");
+  if (!shotGuard.on()) {
+    // Off after three misses: try again every few starts (one more miss
+    // turns it off again).
+    const n = Number(localStorage.getItem(SHOT_STARTS_OFF) || 0) + 1;
+    if (n >= SHOT_RETRY_EVERY) {
+      localStorage.setItem(SHOT_STARTS_OFF, "0");
+      localStorage.setItem(SHOT_MISSES, "2");
+    } else {
+      localStorage.setItem(SHOT_STARTS_OFF, String(n));
+    }
+  }
   window.addEventListener("load", () => setTimeout(() => { if (shotGuard.on()) shotGuard.apply(true, true); }, 300));
 }
 
@@ -1796,6 +1834,9 @@ async function showWords(password, first) {
 }
 
 function showBackup() {
+  // The backup holds the whole account: whoever makes one must know the
+  // account password, as for the recovery words.
+  const acct = passInput(L("Hesap parolan"), "current-password");
   const bp = newPassFields();
   bp.p1.placeholder = L("Yedek parolası (en az 12 karakter)");
   bp.p2.placeholder = L("Yedek parolasını tekrar yaz");
@@ -1811,7 +1852,7 @@ function showBackup() {
     go.disabled = true;
     err.textContent = "";
     try {
-      const saved = await invoke("export_backup", { fileName: L("pippop-yedek-{d}.pipbackup", { d }), backupPassword: bp.p1.value, includeFiles: filesBox.checked });
+      const saved = await invoke("export_backup", { passphrase: acct.value, fileName: L("pippop-yedek-{d}.pipbackup", { d }), backupPassword: bp.p1.value, includeFiles: filesBox.checked });
       if (!saved) return;
       closeModal();
       toast(IOS ? L("Şifreli yedek kaydedildi: Dosyalar → iPhone'umda → PipPop.") : L("Şifreli yedek kaydedildi."));
@@ -1823,11 +1864,11 @@ function showBackup() {
   } });
   showModal(L("Şifreli yedek"),
     el("p", { cls: "hint", text: L("Kişilerin, grupların, mesajların ve anahtarların tek bir şifreli dosyaya yazılır. Dosyayı USB belleğe ya da istediğin yere koyabilirsin: yedek parolası olmadan kimse açamaz.") }),
-    bp.p1, bp.meter, bp.p2,
+    acct, bp.p1, bp.meter, bp.p2,
     el("label", { cls: "check" }, filesBox, el("span", { text: L("Fotoğrafları ve dosyaları da ekle") })),
     el("p", { cls: "warn", text: L("Yedek parolasını unutursan yedek açılamaz. Yedeği geri yükleyince şifreli oturumlar kendiliğinden yenilenir; eski yedek de güvenle kullanılabilir, ama yedekten sonraki mesajlar gelmez.") }),
     err, go);
-  bp.p1.focus();
+  acct.focus();
 }
 
 function showPanic() {

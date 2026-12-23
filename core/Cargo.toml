@@ -27,7 +27,7 @@ base64 = "0.22"
 thiserror = "2"
 hkdf = "0.13"
 bip39 = { version = "2", default-features = false, features = ["std"] }
-image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png", "webp", "tiff"] }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }

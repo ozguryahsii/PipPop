@@ -141,6 +141,10 @@ fn renewed_copy_is_still_confirmed_after_restart() {
     let (events, receipts) = deliver(&mut b, &renewed, T0 + 20 * DAY);
     assert!(texts(&events).is_empty());
     assert_eq!(receipts.len(), 1, "receipt sent again");
+    // Only once: anyone can re-wrap an old body, and a receipt for every
+    // copy would show who the recipient is.
+    let (_, receipts) = deliver(&mut b, &rewrap(&p, T0 + 21 * DAY), T0 + 21 * DAY);
+    assert!(receipts.is_empty(), "no second receipt for a replayed copy");
 }
 
 #[test]
@@ -222,4 +226,29 @@ fn texts_of(e: &Engine, c: &Conversation) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn a_blocked_member_does_not_stop_a_membership_change() {
+    let mut alice = Engine::new();
+    let mut bob = Engine::new();
+    let mut carol = Engine::new();
+    let bt = alice.add_contact(&bob.my_card(), "", T0).unwrap();
+    let ct = alice.add_contact(&carol.my_card(), "", T0).unwrap();
+    bob.add_contact(&alice.my_card(), "", T0).unwrap();
+    carol.add_contact(&alice.my_card(), "", T0).unwrap();
+    let (info, invites) = alice
+        .create_group("g", &[bt.clone(), ct.clone()], T0)
+        .unwrap();
+    deliver(&mut bob, &invites, T0);
+    deliver(&mut carol, &invites, T0);
+    alice.block_contact(&ct).unwrap();
+    // Removing Carol must still reach Bob.
+    let (_, packets) = alice
+        .update_group_members(&info.id, &[], &[ct], T0 + 10)
+        .expect("a blocked member is skipped, not an error");
+    assert!(!packets.is_empty());
+    deliver(&mut bob, &packets, T0 + 10);
+    let g = bob.groups().into_iter().find(|g| g.id == info.id).unwrap();
+    assert_eq!(g.members.len(), 2);
 }

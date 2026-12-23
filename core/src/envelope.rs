@@ -115,7 +115,9 @@ impl Packet {
         }
         // A random start, so a neighbour cannot tell the packets we wrote
         // (one hop used) from the ones we only pass on.
-        let jitter = crate::util::random_array::<1>().map(|b| b[0] % 16).unwrap_or(0);
+        let jitter = crate::util::random_array::<1>()
+            .map(|b| b[0] % 16)
+            .unwrap_or(0);
         Self {
             id,
             expires_at,
@@ -282,7 +284,11 @@ mod tests {
         let now = 1_800_000_123;
         let mut hops = std::collections::HashSet::new();
         for _ in 0..40 {
-            let p = Packet::new(seal(bob.inbox_public(), b"x").unwrap(), now, DEFAULT_TTL_SECS);
+            let p = Packet::new(
+                seal(bob.inbox_public(), b"x").unwrap(),
+                now,
+                DEFAULT_TTL_SECS,
+            );
             assert!(p.expires_at.is_multiple_of(3600));
             assert!(p.is_acceptable(now));
             assert!(p.hops_left <= DEFAULT_HOPS && p.hops_left > DEFAULT_HOPS - 16);

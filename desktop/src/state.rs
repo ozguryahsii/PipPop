@@ -323,7 +323,15 @@ impl Shared {
         std::fs::create_dir_all(&self.data_dir).map_err(|e| e.to_string())?;
         let blob = pippop_core::vault::decoy(PANIC_MARK.len(), KdfParams::DEFAULT)
             .map_err(|e| e.to_string())?;
-        write_atomic(&self.guard_path(), &blob).map_err(|e| e.to_string())
+        write_in_place(&self.guard_path(), &blob).map_err(|e| e.to_string())
+    }
+
+    /// Rewrite the guard file with its own bytes, so its dates move with
+    /// the vault's and do not show when a panic password was set.
+    fn touch_guard(&self) {
+        if let Ok(bytes) = std::fs::read(self.guard_path()) {
+            let _ = write_in_place(&self.guard_path(), &bytes);
+        }
     }
 
     pub fn vault_path(&self) -> PathBuf {
@@ -469,7 +477,10 @@ impl Shared {
     /// when the panic password was given instead (the archive is then
     /// emptied by the caller, without a word).
     pub async fn check_archive_password(&self, passphrase: &str) -> Result<bool, String> {
-        Ok(matches!(self.attempt(passphrase, true).await?, Checked::Panic))
+        Ok(matches!(
+            self.attempt(passphrase, true).await?,
+            Checked::Panic
+        ))
     }
 
     /// Unlock with the account password (from the full lock or the screen
@@ -480,7 +491,16 @@ impl Shared {
         let (key, plain) = match self.attempt(passphrase, true).await? {
             Checked::Account(key, plain) => (key, plain),
             Checked::Panic => {
+                // The new, empty account keeps how the app looked and was
+                // set up: a changed theme or language would give the wipe
+                // away.
+                let mut keep = self.config.lock().unwrap().clone();
+                keep.bridges.clear();
                 self.wipe().await;
+                let lang = keep.lang.clone();
+                *self.config.lock().unwrap() = keep;
+                crate::i18n::set(&lang);
+                self.save_config();
                 self.create_account(passphrase).await?;
                 return Ok(true);
             }
@@ -544,6 +564,7 @@ impl Shared {
         let state = node.engine.export_state();
         let sealed = node.key.seal(&state).map_err(|e| e.to_string())?;
         write_atomic(&self.vault_path(), &sealed).map_err(|e| e.to_string())?;
+        self.touch_guard();
         if with_mesh {
             let packets = zeroize::Zeroizing::new(encode_mesh(&MeshFile {
                 packets: node.router.export_packets(),
@@ -614,7 +635,7 @@ impl Shared {
             Some(p) => {
                 let key = VaultKey::create(p, KdfParams::DEFAULT).map_err(|e| e.to_string())?;
                 let blob = key.seal(PANIC_MARK).map_err(|e| e.to_string())?;
-                write_atomic(&self.guard_path(), &blob).map_err(|e| e.to_string())
+                write_in_place(&self.guard_path(), &blob).map_err(|e| e.to_string())
             }
             None => self.write_decoy_guard(),
         }
@@ -635,6 +656,15 @@ impl Shared {
             let _ = std::fs::remove_file(&path);
         }
         let _ = std::fs::remove_dir_all(self.files_dir());
+        // On iPhone, saved files and backups go to Documents/PipPop (seen in
+        // the Files app): they go too.
+        #[cfg(target_os = "ios")]
+        {
+            use tauri::Manager;
+            if let Ok(docs) = self.app.path().document_dir() {
+                let _ = std::fs::remove_dir_all(docs.join("PipPop"));
+            }
+        }
         let _ = std::fs::remove_file(self.data_dir.join("config.json"));
         *self.config.lock().unwrap() = Config::default();
         crate::i18n::set("");
@@ -689,16 +719,25 @@ impl Shared {
             }
         }
         let state = node.engine.export_state();
-        let backup = zeroize::Zeroizing::new(
-            serde_json::to_vec(&Backup {
-                format: BACKUP_FORMAT.into(),
-                version: BACKUP_VERSION,
-                created_at: unix_now(),
-                engine: pippop_core::util::b64_encode(&state),
-                files,
-            })
-            .map_err(|e| e.to_string())?,
-        );
+        let mut plain = Backup {
+            format: BACKUP_FORMAT.into(),
+            version: BACKUP_VERSION,
+            created_at: unix_now(),
+            engine: pippop_core::util::b64_encode(&state),
+            files,
+        };
+        // No uncleared copy of the keys may stay behind in memory.
+        let mut out = pippop_core::util::ZeroizingWriter(zeroize::Zeroizing::new(
+            Vec::with_capacity(plain.engine.len() + 4096),
+        ));
+        let written = serde_json::to_writer(&mut out, &plain).map_err(|e| e.to_string());
+        {
+            use zeroize::Zeroize;
+            plain.engine.zeroize();
+            plain.files.values_mut().for_each(|f| f.zeroize());
+        }
+        written?;
+        let backup = out.0;
         let key =
             VaultKey::create(backup_password, KdfParams::DEFAULT).map_err(|e| e.to_string())?;
         key.seal(&backup).map_err(|e| e.to_string())
@@ -981,7 +1020,12 @@ impl Shared {
 
     pub async fn peer_connected(&self, peer: PeerId) {
         let mut sends = Vec::new();
-        let source = self.peers.lock().unwrap().get(&peer).map(|h| h.source.clone());
+        let source = self
+            .peers
+            .lock()
+            .unwrap()
+            .get(&peer)
+            .map(|h| h.source.clone());
         let Some(source) = source else { return };
         if let Some(node) = self.node.lock().await.as_mut() {
             sends = node.router.connect_from(peer, &source, unix_now()).send;
@@ -1146,6 +1190,20 @@ impl Shared {
         }
         self.emit_status();
     }
+}
+
+/// Overwrite a file where it is (no rename), so its old content does not
+/// stay behind in freed disk space.
+fn write_in_place(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    f.write_all(data)?;
+    f.set_len(data.len() as u64)?;
+    f.sync_all()
 }
 
 pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
