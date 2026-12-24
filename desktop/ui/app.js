@@ -570,6 +570,7 @@ function renderRequests() {
             ? el("button", { text: L("Aç"), onclick: () => openConversation({ Direct: c.token }) })
             : null,
           el("button", { cls: "danger", text: L("Engelle"), onclick: () => contactAction(c.token, "block") }),
+          el("button", { cls: "danger", text: L("Şikayet et"), onclick: () => reportContact(c.token) }),
         ),
       ),
     );
@@ -1520,6 +1521,7 @@ $("chat-menu-btn").addEventListener("click", () => {
         c && c.status !== "Accepted" ? el("button", { text: L("Kabul et"), onclick: () => contactAction(conv.Direct, "accept").then(closeModal) }) : null,
         el("button", { text: L("Sohbeti temizle"), onclick: () => clearConversation() }),
         el("button", { cls: "danger", text: L("Engelle"), onclick: () => contactAction(conv.Direct, "block").then(closeModal) }),
+        el("button", { cls: "danger", text: L("Şikayet et"), onclick: () => reportContact(conv.Direct) }),
         el("button", { cls: "danger", text: L("Kişiyi sil"), onclick: () => removeContact(conv.Direct) }),
       ));
   } else {
@@ -1560,6 +1562,27 @@ function showGroupInfo(id) {
         closeModal();
         closeChat();
         refreshSidebar();
+      } })));
+}
+
+// A report blocks the person and opens a ready e-mail to the support
+// address with their token and the reason. No message content is sent.
+function reportContact(token) {
+  const reasons = [["spam", L("Spam")], ["harassment", L("Taciz")], ["illegal", L("Yasa dışı içerik")], ["other", L("Diğer")]];
+  const pick = el("select", { label: L("Neden") });
+  for (const [v, t] of reasons) { const o = el("option", { text: t }); o.value = v; pick.append(o); }
+  showModal(L("Şikayet et"),
+    el("p", { cls: "hint", text: L("Kişi engellenir; ondan artık mesaj gelmez. Sonra e-posta uygulaman, kişinin token'ı ve seçtiğin nedenle hazır bir şikayet açar. Mesajların gönderilmez; istersen açıklama ekleyebilirsin.") }),
+    el("div", { cls: "mono muted", text: token }),
+    pick,
+    el("div", { cls: "row" },
+      el("button", { text: L("Vazgeç"), onclick: closeModal }),
+      el("button", { cls: "danger", text: L("Engelle ve şikayet et"), onclick: async () => {
+        await contactAction(token, "block");
+        closeModal();
+        try { await call("report_contact", { tokenStr: token, reason: pick.value }); }
+        catch (e) { toast(String(e)); return; }
+        toast(L("Kişi engellendi. Şikayeti e-posta uygulamandan gönder."));
       } })));
 }
 

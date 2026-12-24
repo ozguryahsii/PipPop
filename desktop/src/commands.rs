@@ -430,6 +430,71 @@ pub fn open_map(app: tauri::AppHandle, lat: f64, lon: f64) -> R<()> {
         .map_err(|_| t("Harita açılamadı.", "The map could not be opened."))
 }
 
+/// Where abuse reports go (Settings → About shows it too). There is no
+/// server: a report is an e-mail the user sends from their own mail app.
+pub const SUPPORT_EMAIL: &str = "";
+
+/// The address for reports, or nothing while none is set.
+#[tauri::command]
+pub fn support_email() -> Option<&'static str> {
+    (!SUPPORT_EMAIL.is_empty()).then_some(SUPPORT_EMAIL)
+}
+
+/// Opens a ready report e-mail about a contact. It names only their token
+/// and the reason picked from a fixed list: no message content goes out.
+#[tauri::command]
+pub fn report_contact(app: tauri::AppHandle, token_str: String, reason: String) -> R<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let reason = match reason.as_str() {
+        "spam" => "Spam",
+        "harassment" => "Taciz / Harassment",
+        "illegal" => "Yasa dışı içerik / Illegal content",
+        "other" => "Diğer / Other",
+        _ => return Err(t("Geçersiz seçim.", "Invalid choice.")),
+    };
+    // Only a real token gets into the address (it is letters, digits, '-').
+    let tok = token_str.trim();
+    if tok.is_empty()
+        || tok.len() > 64
+        || !tok.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err(t("Geçersiz kişi.", "Invalid contact."));
+    }
+    if SUPPORT_EMAIL.is_empty() {
+        return Err(t(
+            "Şikayet adresi ayarlı değil.",
+            "No report address is set.",
+        ));
+    }
+    let body = format!(
+        "PipPop şikayet / report\n\nKişi / Contact: {tok}\nNeden / Reason: {reason}\n\nAçıklama / Details:\n"
+    );
+    let url = format!(
+        "mailto:{SUPPORT_EMAIL}?subject={}&body={}",
+        mail_escape(&format!("PipPop report: {tok}")),
+        mail_escape(&body)
+    );
+    app.opener().open_url(url, None::<&str>).map_err(|_| {
+        t(
+            "E-posta uygulaması açılamadı.",
+            "The mail app could not be opened.",
+        )
+    })
+}
+
+/// Percent-encodes text for a mailto: address.
+fn mail_escape(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// Dark / light / follow the system. Works on the lock screen too.
 #[tauri::command]
 pub fn set_theme(state: S<'_>, theme: String) -> R<()> {

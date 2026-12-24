@@ -313,6 +313,21 @@ test("a contact request without messages can be accepted or declined", DESKTOP, 
   assert(removed, "Decline did not remove the request");
 });
 
+// Apple asks for a way to report people: it blocks them and opens a
+// report e-mail with only their token and the reason.
+test("report blocks the contact and opens a report", DESKTOP, async ({ page }) => {
+  await page.evaluate(async () => { window.__request = true; await refreshSidebar(); });
+  const card = page.locator(".request", { hasText: "PIP-RRRR-SSSS" });
+  await card.locator("button", { hasText: "Şikayet et" }).click();
+  await page.locator("#modal select").selectOption("harassment");
+  await page.locator("#modal button", { hasText: "Engelle ve şikayet et" }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c[0] === "report_contact"));
+  const calls = await page.evaluate(() => window.__calls.filter((c) => ["contact_action", "report_contact"].includes(c[0])).map((c) => [c[0], c[1].action || c[1].reason, c[1].tokenStr]));
+  const i = calls.findIndex((c) => c[0] === "contact_action" && c[1] === "block" && c[2] === "PIP-RRRR-SSSS");
+  const j = calls.findIndex((c) => c[0] === "report_contact" && c[1] === "harassment" && c[2] === "PIP-RRRR-SSSS");
+  assert(i >= 0 && j > i, "report did not block first and then open the e-mail: " + JSON.stringify(calls));
+});
+
 // ───────────────────────────── runner ─────────────────────────────
 
 const only = process.argv[2];

@@ -100,6 +100,14 @@ fi
 if [ ! -d gen/apple ]; then
   "${TAURI[@]}" ios init ${CONFIG[@]+"${CONFIG[@]}"}
 fi
+# iPhone only (no iPad build, so the App Store asks for no iPad screenshots).
+# Every run, so an older generated project is fixed too.
+sed -i '' 's/TARGETED_DEVICE_FAMILY = "1,2";/TARGETED_DEVICE_FAMILY = 1;/' gen/apple/*.xcodeproj/project.pbxproj
+grep -q "TARGETED_DEVICE_FAMILY" gen/apple/project.yml ||
+  sed -i '' 's/^\( *\)ENABLE_BITCODE:\(.*\)$/\1ENABLE_BITCODE:\2\
+\1TARGETED_DEVICE_FAMILY: 1/' gen/apple/project.yml
+grep -q "TARGETED_DEVICE_FAMILY = 1;" gen/apple/*.xcodeproj/project.pbxproj ||
+  echo "UYARI: Uygulama sadece iPhone'a ayarlanamadı (iPad de açık kalabilir); bu satırı bana gönder."
 icons=$(find gen/apple -type d -name AppIcon.appiconset | head -1)
 [ -n "$icons" ] && cp icons/ios/*.png "$icons/"
 echo "Proje: desktop/gen/apple"

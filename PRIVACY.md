@@ -1,6 +1,6 @@
 # PipPop Gizlilik Politikası / Privacy Policy
 
-*Son güncelleme / Last updated: 2026-12-08*
+*Son güncelleme / Last updated: 2026-12-25*
 
 ## Türkçe
 
@@ -27,6 +27,10 @@ görmez**. PipPop'un sunucusu yoktur.
   (varsayılan) ses, cihazından çıkmadan robot sesine çevrilir; orijinal kayıt
   saklanmaz.
 - **Analiz, reklam, takip:** Yok.
+- **Şikayet:** "Şikayet et" kişiyi engeller ve e-posta uygulamanda hazır bir
+  şikayet açar. Yalnızca sen gönderirsen bize kişinin token'ı, seçtiğin neden
+  ve yazdığın açıklama gelir; mesajların gönderilmez. Şikayet e-postaları
+  yalnızca kötüye kullanımı incelemek için okunur.
 - **Silme:** Uygulamayı silmek, cihazdaki tüm PipPop verilerini siler.
 
 Sorular için: https://github.com/ozguryahsii/pippop/issues
@@ -56,6 +60,10 @@ has no servers.
   "Hide my voice" on (the default) the voice is turned into a robot voice on
   your device; the original recording is not kept.
 - **Analytics, ads, tracking:** none.
+- **Reports:** "Report" blocks the person and opens a ready report in your
+  mail app. Only if you send it do we get their token, the reason you picked
+  and any details you write; your messages are not sent. Report e-mails are
+  read only to look into abuse.
 - **Deletion:** Deleting the app deletes all PipPop data on the device.
 
 Questions: https://github.com/ozguryahsii/pippop/issues

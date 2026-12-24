@@ -205,6 +205,8 @@ pub fn run() {
             commands::notify_permission,
             commands::current_location,
             commands::open_map,
+            commands::report_contact,
+            commands::support_email,
             commands::set_security,
             commands::set_theme,
             commands::set_receipts,
