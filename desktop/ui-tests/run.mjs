@@ -299,6 +299,20 @@ test("phone: the keyboard never covers the field being typed into", PHONE, async
   await check("backup");
 });
 
+// Adding someone sends them a request at once; it shows up with Accept and
+// Decline even when they wrote nothing yet.
+test("a contact request without messages can be accepted or declined", DESKTOP, async ({ page }) => {
+  await page.evaluate(async () => { window.__request = true; await refreshSidebar(); });
+  const card = page.locator(".request", { hasText: "PIP-RRRR-SSSS" });
+  await card.waitFor();
+  assert((await card.textContent()).includes("Seni kişilerine eklemek istiyor"), "the request does not say what happened");
+  assert((await card.locator("button", { hasText: "Aç" }).count()) === 0, "an empty request offers to open a chat");
+  await card.locator("button", { hasText: "Reddet" }).click();
+  await page.waitForFunction(() => !document.body.textContent.includes("PIP-RRRR-SSSS"));
+  const removed = await page.evaluate(() => window.__calls.some((c) => c[0] === "contact_action" && c[1].action === "remove"));
+  assert(removed, "Decline did not remove the request");
+});
+
 // ───────────────────────────── runner ─────────────────────────────
 
 const only = process.argv[2];

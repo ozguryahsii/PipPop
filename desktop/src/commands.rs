@@ -533,11 +533,14 @@ pub fn take_pending_card(state: S<'_>) -> Option<String> {
 #[tauri::command]
 pub async fn add_contact(state: S<'_>, card: String, nickname: String) -> R<String> {
     let card = card_from_link(&card).unwrap_or(card);
-    let token = with_node(&state, |_, node, _| {
-        node.engine
-            .add_contact(&card, &nickname, unix_now())
-            .map(|t| t.to_string())
-            .map_err(tr)
+    let token = with_node(&state, |_, node, sends| {
+        let now = unix_now();
+        let t = node.engine.add_contact(&card, &nickname, now).map_err(tr)?;
+        // The other side sees a contact request right away.
+        if let Ok(Some(p)) = node.engine.hello_packet(&t, now) {
+            Shared::originate(node, vec![p], sends);
+        }
+        Ok(t.to_string())
     })
     .await?;
     announce_soon(&state);

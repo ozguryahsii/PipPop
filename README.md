@@ -96,8 +96,11 @@ komutla: [docs/IPHONE-XCODE.md](docs/IPHONE-XCODE.md).
 1. İki bilgisayara kurun, ikisinde de parola belirleyip hesap açın.
 2. Birinde token'a (sol üst) tıklayın → **Kartımı kopyala**. Kartı diğer
    kişiye herhangi bir yoldan gönderin.
-3. Diğerinde **+ Kişi ekle** → kartı yapıştırın → mesaj yazın.
-4. İlk bilgisayarda **Yeni kişi isteği** çıkar → **Kabul et**.
+3. Diğerinde **+ Kişi ekle** → kartı yapıştırın → **Ekle**. İstek hemen
+   gider; mesaj yazmanız gerekmez.
+4. İlk bilgisayarda **Seni kişilerine eklemek istiyor** çıkar → **Kabul et**
+   (ya da **Reddet**). Görünmez moddayken istek gitmez; ilk mesajınızla
+   gider.
 
 - Aynı Wi-Fi'deyseniz sol üstte **Yerel ağ: 1** görünür ve mesajlar anında
   gider.

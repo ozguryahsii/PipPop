@@ -559,12 +559,16 @@ function renderRequests() {
   for (const c of state.contacts.filter((x) => x.status === "Request")) {
     box.append(
       el("div", { cls: "request" },
-        el("strong", { text: L("Yeni kişi isteği") }),
+        el("strong", { text: L("Seni kişilerine eklemek istiyor") }),
         el("span", { cls: "mono muted", text: c.token }),
         el("span", { cls: "muted small", text: L("Doğrulanmamış. Tanıdığın biri gibi görünüyorsa token'ını ondan yüz yüze teyit et; anahtarı değişen biri de yeni kişi olarak gelir.") }),
         el("div", { cls: "row" },
           el("button", { cls: "primary", text: L("Kabul et"), onclick: () => contactAction(c.token, "accept") }),
-          el("button", { text: L("Aç"), onclick: () => openConversation({ Direct: c.token }) }),
+          el("button", { text: L("Reddet"), onclick: () => contactAction(c.token, "remove") }),
+          // Messages that came with the request can be read before saying yes.
+          state.convs.some((v) => v.conversation.Direct === c.token && v.last)
+            ? el("button", { text: L("Aç"), onclick: () => openConversation({ Direct: c.token }) })
+            : null,
           el("button", { cls: "danger", text: L("Engelle"), onclick: () => contactAction(c.token, "block") }),
         ),
       ),
@@ -1411,7 +1415,7 @@ function showAddContact(prefill) {
       closeModal();
       await refreshSidebar();
       openConversation({ Direct: token });
-      toast(L("{token} eklendi. Token'ı arkadaşınla karşılaştırmayı unutma.", { token }));
+      toast(L("{token} eklendi ve ona istek gitti. Token'ı arkadaşınla karşılaştırmayı unutma.", { token }));
     } catch (e) {
       err.textContent = String(e);
     }
@@ -1427,7 +1431,7 @@ function showAddContact(prefill) {
   } }, icon("scan-line", 16), L("QR kodu okut")) : null;
   showModal(L("Kişi ekle"), scan, card, nick, err, add,
     prefill ? el("p", { cls: "hint", text: L("Kart okundu. Doğru kişi olduğundan eminsen \"Ekle\"ye bas.") }) : null,
-    el("p", { cls: "hint", text: L("Sadece bir tarafın eklemesi yeterli: ilk mesajında kartın da gider, karşı taraf isteği kabul eder.") }));
+    el("p", { cls: "hint", text: L("Sadece bir tarafın eklemesi yeterli: eklediğin anda ona istek gider, kabul edince yazışırsınız.") }));
   if (!TOUCH) card.focus();
 }
 
@@ -1591,7 +1595,7 @@ const SECTIONS = [
 ];
 
 $("settings-btn").addEventListener("click", () => openSettings("lock"));
-$("settings-back").append(icon("chevron-left", 14), el("span", { text: L("Sohbetlere dön") }));
+$("settings-back").append(icon("chevron-left", 20), el("span", { text: L("Sohbetlere dön") }));
 $("settings-back").lastChild.dataset.t = "Sohbetlere dön";
 $("settings-back").addEventListener("click", () => {
   state.archiveOpen = false;
@@ -1691,7 +1695,7 @@ async function saveSecurity(patch) {
 
 const PANES = {
   archive: () => [
-    el("button", { cls: "link back", onclick: () => renderSettings("privacy") }, icon("chevron-left", 14), el("span", { text: L("Gizlilik") })),
+    el("button", { cls: "link back", onclick: () => renderSettings("privacy") }, icon("chevron-left", 20), el("span", { text: L("Gizlilik") })),
     ...head(L("Arşivlenmiş sohbetler"), L("Bir sohbete dokunarak aç; arşivde kalır. Listeye geri almak için \"Arşivden çıkar\".")),
     archivedList(),
   ],
@@ -2069,7 +2073,7 @@ $("add-contact-btn").append(icon("user-plus", 18));
 $("new-group-btn").append(icon("users", 18));
 $("settings-btn").append(icon("settings", 18));
 $("chat-menu-btn").append(icon("ellipsis", 18));
-$("chat-back").append(icon("chevron-left", 22));
+$("chat-back").append(icon("chevron-left", 38));
 $("chat-back").addEventListener("click", () => {
   closeChat();
   renderConversations();
@@ -2080,7 +2084,7 @@ $("rec-send").prepend(icon("send", 15));
 $("loc-btn").append(icon("map-pin", 18));
 $("send-btn").prepend(icon("send", 15));
 $("timer-ic").replaceWith(icon("timer", 14));
-$("modal-close").append(icon("x", 18));
+$("modal-close").append(icon("x", 22));
 
 async function boot() {
   await T.event.listen("pippop://event", (ev) => onEvent(ev.payload));

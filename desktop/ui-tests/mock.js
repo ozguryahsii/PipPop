@@ -30,7 +30,11 @@
     contacts: () => [
       { token: A, nickname: "Ayşe", status: "Accepted", card: "", presence: "online", verified: true },
       { token: B, nickname: "Mehmet", status: "Accepted", card: "", presence: "offline", verified: false },
-    ],
+    ].concat(window.__request ? [{ token: "PIP-RRRR-SSSS", nickname: "", status: "Request", card: "", presence: null, verified: false }] : []),
+    contact_action: (a) => {
+      if (a.action === "remove" && a.tokenStr === "PIP-RRRR-SSSS") window.__request = false;
+      return null;
+    },
     groups: () => (window.__joined ? [{ id: "ab12", name: "Kamp", admin: "PIP-EEEE-FFFF", members: ["PIP-EEEE-FFFF", "PIP-ME"], i_am_admin: false }] : []),
     group_invites: () => (window.__invite && !window.__joined ? [{ group_id: "ab12", name: "Kamp", from: "PIP-EEEE-FFFF", members: 2, at: now }] : []),
     answer_group_invite: (a) => {

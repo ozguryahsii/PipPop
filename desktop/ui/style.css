@@ -50,7 +50,7 @@ button.danger { color: var(--danger); }
 button.icon { border: none; background: none; padding: 6px; color: var(--muted); }
 button.icon:hover { color: var(--text); }
 button.link { border: none; background: none; padding: 0; color: var(--muted); font-size: 12.5px; }
-button.link.back { display: inline-flex; align-items: center; gap: 4px; margin-bottom: 8px; min-height: 32px; }
+button.link.back { display: inline-flex; align-items: center; gap: 4px; margin: 0 0 8px -4px; min-height: 44px; font-size: 15px; font-weight: 500; color: var(--text); }
 button.link:hover { color: var(--text); text-decoration: underline; }
 input, textarea, select {
   width: 100%; border: 1px solid var(--field); border-radius: var(--r); padding: 9px 11px;
@@ -226,7 +226,7 @@ html.scanning body > :not(#scan-ui) { display: none !important; }
 .set-brand { display: flex; align-items: center; gap: 9px; padding: 4px 8px 14px; }
 .set-brand .side-logo { width: 26px; height: 26px; }
 .set-brand .wordmark { font-size: 16px; }
-.back { border: none; background: none; color: var(--muted); font-size: 13px; padding: 4px 8px 12px; }
+.back { border: none; background: none; color: var(--text); font-size: 15px; font-weight: 500; padding: 6px 10px 6px 4px; min-height: 44px; display: inline-flex; align-items: center; gap: 4px; margin-bottom: 6px; }
 .back:hover { color: var(--text); }
 #set-links { display: grid; gap: 2px; }
 #set-links button { border: none; background: none; justify-content: flex-start; gap: 10px; padding: 8px 10px; text-align: left; }
@@ -263,7 +263,9 @@ html.scanning body > :not(#scan-ui) { display: none !important; }
 /* ─────────────────────────── modal ─────────────────────────── */
 .modal { position: fixed; inset: 0; background: rgba(12, 10, 30, .55); display: grid; place-items: center; z-index: 10; }
 .modal-card { width: min(540px, 92vw); max-height: 88vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px 20px; box-shadow: 0 20px 50px var(--shadow); }
-.modal-card header { display: flex; align-items: center; justify-content: space-between; }
+.modal-card header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+/* A big close button that does not make the header taller. */
+#modal-close { min-width: 44px; min-height: 44px; margin: -10px -12px -10px 0; justify-content: center; color: var(--text); }
 .modal-card h3 { margin: 0; font-size: 22px; color: var(--accent); min-width: 0; overflow-wrap: anywhere; }
 #modal-body { display: grid; gap: 10px; margin-top: 14px; }
 #modal-body textarea, #modal-body input { background: var(--bg); }
@@ -313,6 +315,9 @@ body.captured > * { visibility: hidden; }
    settings menu becomes a row of tabs, and nothing hides under the notch
    or the home bar. */
 .chat-back { display: none; }
+/* Back and close: thicker lines, so they read at a glance. */
+.chat-back .ic { stroke-width: 2; }
+.back .ic, button.link.back .ic, #modal-close .ic { stroke-width: 2; }
 .screen { height: 100dvh; }
 #chat-view { height: 100dvh; }
 @media (max-width: 700px) {
@@ -331,7 +336,7 @@ body.captured > * { visibility: hidden; }
   #main.in-chat #sidebar { display: none; }
   #main.in-chat #chat { display: flex; }
   #chat-view { height: calc(100dvh - env(safe-area-inset-top)); }
-  .chat-back { display: inline-flex; margin-left: -8px; padding: 6px 2px; color: var(--accent); }
+  .chat-back { display: inline-flex; margin-left: -10px; margin-right: -6px; padding: 6px 2px; color: var(--accent); }
   .chat-head { gap: 8px; padding: 8px 10px; }
   .chip select { padding-right: 20px; }
   /* Narrow phones: the name gets the room, the timer keeps its value. */
@@ -354,7 +359,7 @@ body.captured > * { visibility: hidden; }
   #settings { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .set-nav { min-width: 0; border-right: none; border-bottom: 1px solid var(--line); padding: 8px 8px 6px; }
   .set-brand { display: none; }
-  .back { padding: 4px 6px 8px; }
+  .back { padding: 4px 10px 4px 2px; margin-bottom: 2px; }
   /* All tabs visible: they wrap onto a second row instead of scrolling. */
   #set-links { display: flex; flex-wrap: wrap; gap: 4px; }
   #set-links button { flex: none; padding: 7px 10px; }

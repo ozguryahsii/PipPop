@@ -591,6 +591,29 @@ impl Engine {
         Ok(token)
     }
 
+    /// "I added you": a packet with our card and nothing else, sent right
+    /// after [`Engine::add_contact`] so the other side sees a contact request
+    /// without waiting for our first message. It is an empty receipt, which
+    /// every version understands and none shows. Nothing is sent while we
+    /// are invisible (the first message carries the card then), or once
+    /// the contact has written to us.
+    pub fn hello_packet(&mut self, token: &Token, now: u64) -> Result<Option<Packet>> {
+        let c = self.contacts.get(token).ok_or(Error::UnknownContact)?;
+        if self.settings.presence == MyPresence::Invisible
+            || c.confirmed
+            || c.status != ContactStatus::Accepted
+        {
+            return Ok(None);
+        }
+        self.direct_packet_ttl(
+            token,
+            DirectBody::Receipt { ids: Vec::new() },
+            now,
+            MAX_TTL_SECS,
+        )
+        .map(Some)
+    }
+
     fn upsert_contact(&mut self, card: ContactCard, status: ContactStatus, now: u64) -> Token {
         let token = card.token();
         // One identity key belongs to one contact. A second card claiming a

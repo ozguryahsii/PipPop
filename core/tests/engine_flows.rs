@@ -85,6 +85,44 @@ fn one_sided_card_share_then_reply_with_receipts() {
 }
 
 #[test]
+fn adding_a_contact_sends_a_request_right_away() {
+    let mut alice = Engine::new();
+    let mut bob = Engine::new();
+    let alice_t = alice.my_token();
+    // Alice adds Bob and writes nothing.
+    let bob_t = alice.add_contact(&bob.my_card(), "Bob", T0).unwrap();
+    let hello = alice
+        .hello_packet(&bob_t, T0)
+        .unwrap()
+        .expect("a request goes out");
+    let (events, out) = deliver(&mut bob, &[hello], T0 + 1);
+    assert!(matches!(&events[..], [Event::ContactRequest { token }] if *token == alice_t));
+    assert!(out.is_empty(), "nothing goes back before Bob says yes");
+    let convo = Conversation::Direct(alice_t.clone());
+    assert!(
+        bob.messages(&convo).is_empty(),
+        "the request shows no message"
+    );
+    // Bob says yes and writes; Alice gets it and the chat works both ways.
+    bob.accept_contact(&alice_t, T0 + 2).unwrap();
+    let (_, p) = bob.send_text(&alice_t, "Selam", T0 + 3).unwrap();
+    assert_eq!(texts(&deliver(&mut alice, &p, T0 + 3).0), ["Selam"]);
+    let (_, p) = alice.send_text(&bob_t, "Merhaba", T0 + 4).unwrap();
+    assert_eq!(texts(&deliver(&mut bob, &p, T0 + 4).0), ["Merhaba"]);
+    // Once Bob has written, adding goes quiet.
+    assert!(alice.hello_packet(&bob_t, T0 + 5).unwrap().is_none());
+}
+
+#[test]
+fn no_request_while_invisible() {
+    let mut alice = Engine::new();
+    let bob = Engine::new();
+    alice.set_presence(MyPresence::Invisible, T0);
+    let bob_t = alice.add_contact(&bob.my_card(), "", T0).unwrap();
+    assert!(alice.hello_packet(&bob_t, T0).unwrap().is_none());
+}
+
+#[test]
 fn simultaneous_first_messages_and_long_conversation() {
     let mut a = Engine::new();
     let mut b = Engine::new();
