@@ -1,0 +1,113 @@
+name: appstore
+
+# Signs the iPhone app and uploads it to App Store Connect (TestFlight).
+# It never submits anything for review. A run starts only when
+# .github/appstore-request changes on claude/ios-app; the first word in it
+# says what to do: "check" (read only) or "upload".
+#
+# The key is in the repository's secrets: APPLE_API_KEY, APPLE_API_ISSUER,
+# APPLE_API_KEY_P8. Pull requests never run this.
+
+on:
+  push:
+    branches: ["claude/ios-app"]
+    paths: [".github/appstore-request"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: appstore
+
+jobs:
+  check:
+    name: Key and app
+    runs-on: ubuntu-latest
+    outputs:
+      action: ${{ steps.request.outputs.action }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: request
+        run: |
+          action=$(awk 'NR==1{print $1}' .github/appstore-request)
+          case "$action" in check|upload) ;; *) echo "::error::unknown request"; exit 1 ;; esac
+          echo "action=$action" >> "$GITHUB_OUTPUT"
+      - run: node scripts/appstore.mjs check
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+
+  audit:
+    name: Known vulnerabilities (cargo audit)
+    needs: check
+    if: needs.check.outputs.action == 'upload'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - run: cargo install cargo-audit --locked --version 0.23.0
+      - run: cargo audit
+
+  upload:
+    name: Sign and upload
+    needs: audit
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Apple reviews the Report button: no store build without its address.
+      - name: The support address is set
+        run: |
+          if grep -q 'SUPPORT_EMAIL: &str = "";' desktop/src/commands.rs; then
+            echo "::error::SUPPORT_EMAIL in desktop/src/commands.rs is empty"; exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Install Tauri CLI and XcodeGen
+        run: |
+          npm install -g @tauri-apps/cli@2.13.0
+          brew list xcodegen > /dev/null 2>&1 || brew install xcodegen
+      - name: Team
+        id: team
+        run: node scripts/appstore.mjs check
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+      - name: Generate Xcode project (iPhone only)
+        working-directory: desktop
+        env:
+          APPLE_DEVELOPMENT_TEAM: ${{ steps.team.outputs.team }}
+        run: |
+          tauri ios init --ci
+          set=$(find gen/apple -type d -name AppIcon.appiconset | head -1)
+          cp icons/ios/*.png "$set/"
+          sed -i '' 's/TARGETED_DEVICE_FAMILY = "1,2";/TARGETED_DEVICE_FAMILY = 1;/' gen/apple/*.xcodeproj/project.pbxproj
+      - name: Build, sign and upload
+        working-directory: desktop
+        env:
+          APPLE_DEVELOPMENT_TEAM: ${{ steps.team.outputs.team }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          keys="$HOME/.appstoreconnect/private_keys"
+          mkdir -p "$keys"
+          export APPLE_API_KEY_PATH="$keys/AuthKey_$APPLE_API_KEY.p8"
+          trap 'rm -f "$APPLE_API_KEY_PATH"' EXIT
+          (umask 077; printf '%s\n' "$KEY_P8" > "$APPLE_API_KEY_PATH")
+          unset KEY_P8
+          build=$(TZ=Europe/Istanbul date +%y%m%d%H%M)
+          tauri ios build --ci --export-method app-store-connect --build-number "$build"
+          ipa=$(find gen/apple/build -name "*.ipa" | head -1)
+          [ -n "$ipa" ] || { echo "::error::no .ipa was made"; exit 1; }
+          rm -rf "$RUNNER_TEMP/ipa"; unzip -q "$ipa" -d "$RUNNER_TEMP/ipa"
+          plist=$(ls -d "$RUNNER_TEMP"/ipa/Payload/*.app)/Info.plist
+          family=$(plutil -extract UIDeviceFamily json -o - "$plist")
+          [ "$family" = "[1]" ] || { echo "::error::not iPhone only: $family"; exit 1; }
+          xcrun altool --upload-app -f "$ipa" -t ios --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
+          echo "::notice::Uploaded build $(plutil -extract CFBundleVersion raw "$plist")"
