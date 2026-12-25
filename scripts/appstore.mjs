@@ -203,6 +203,22 @@ async function fill() {
     return `${items.filter((x) => x.attributes.available).length} of ${items.length}`;
   });
 
+  // The owner answers Apple's encryption question once per version; the same
+  // answer is given for its next builds. A first answer is never made up.
+  await step("Encryption answer", async () => {
+    const builds = (await api(`/v1/builds?filter[app]=${app.id}&filter[preReleaseVersion.version]=${L.version}&sort=-uploadedDate&limit=20`)).data;
+    const answer = (b) => b.attributes.usesNonExemptEncryption;
+    const [b, ...older] = builds;
+    if (!b) throw new Error("no build");
+    if (b.attributes.processingState !== "VALID") throw new Error(`build ${b.attributes.version} is ${b.attributes.processingState}`);
+    if (typeof answer(b) === "boolean") return "already answered";
+    const last = older.find((x) => typeof answer(x) === "boolean");
+    if (!last) throw new Error("no earlier build has an answer to repeat");
+    const declaration = answer(last) ? (await api(`/v1/builds/${last.id}/appEncryptionDeclaration`)).data : null;
+    if (answer(last) && !declaration) throw new Error("the earlier build has no declaration to repeat");
+    await patch("builds", b.id, { usesNonExemptEncryption: answer(last) }, declaration ? { appEncryptionDeclaration: one("appEncryptionDeclarations", declaration.id) } : undefined);
+    return `same as build ${last.attributes.version}`;
+  });
   await step("Newest build on the page", async () => {
     const b = (await api(`/v1/builds?filter[app]=${app.id}&filter[preReleaseVersion.version]=${L.version}&sort=-uploadedDate&limit=1`)).data[0];
     if (!b) throw new Error("no build");
