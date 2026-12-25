@@ -328,6 +328,11 @@ test("report blocks the contact and opens a report", DESKTOP, async ({ page }) =
   assert(i >= 0 && j > i, "report did not block first and then open the e-mail: " + JSON.stringify(calls));
 });
 
+test("About shows where to write for support", DESKTOP, async ({ page }) => {
+  await page.evaluate(() => openSettings("about"));
+  await page.locator(".about", { hasText: "Destek ve şikayet: destek@example.org" }).waitFor({ timeout: 5000 });
+});
+
 // ───────────────────────────── runner ─────────────────────────────
 
 const only = process.argv[2];

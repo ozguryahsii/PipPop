@@ -432,7 +432,7 @@ pub fn open_map(app: tauri::AppHandle, lat: f64, lon: f64) -> R<()> {
 
 /// Where abuse reports go (Settings → About shows it too). There is no
 /// server: a report is an e-mail the user sends from their own mail app.
-pub const SUPPORT_EMAIL: &str = "";
+pub const SUPPORT_EMAIL: &str = "destek@vibetag.net";
 
 /// The address for reports, or nothing while none is set.
 #[tauri::command]

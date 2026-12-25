@@ -2015,6 +2015,10 @@ function aboutBody() {
       L("Karşı taraf ekranı telefonla fotoğraflayabilir veya mesajı başka yere yazabilir. Kime güvendiğine dikkat et."),
       L("Parolanı, kurtarma kelimelerini ve yedek parolanı unutursan hesabın geri getirilemez. Bunları bilen bir sunucu yok.")),
   );
+  const contact = p("Destek ve şikayet:");
+  invoke("support_email").then((mail) => {
+    if (mail) { contact.append(" " + mail); box.append(contact); }
+  }).catch(() => {});
   return box;
 }
 

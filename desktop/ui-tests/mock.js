@@ -44,6 +44,7 @@
     },
     conversations: () => convs,
     messages: () => msgs,
+    support_email: () => "destek@example.org",
     receipts_enabled: () => true,
     take_pending_card: () => null,
     open_view_once: () => img,

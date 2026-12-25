@@ -297,6 +297,7 @@ const EN = {
   "Panik parolası her şeyi sessizce siler.": "A panic password erases everything silently.",
   "Doğru kişiyle konuştuğundan emin ol.": "Make sure you're talking to the right person.",
   "Arkadaşının token'ını yüz yüze karşılaştırıp kişiyi \"doğrulandı\" olarak işaretle. Token, anahtarının parmak izidir: anahtarı bir gün değişirse karşına yeni ve doğrulanmamış bir kişi olarak çıkar, seni uyarırız.": "Compare your friend's token in person and mark the contact as \"verified\". The token is the fingerprint of their key: if their key ever changes, they appear as a new, unverified contact and we warn you.",
+  "Destek ve şikayet:": "Support and reports:",
   "Açık kaynak (GPL-3.0).": "Open source (GPL-3.0).",
   "Nasıl çalıştığını herkes inceleyebilir.": "Anyone can check how it works.",
   "Bilmen gerekenler": "Good to know",

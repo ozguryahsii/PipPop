@@ -33,7 +33,7 @@ görmez**. PipPop'un sunucusu yoktur.
   yalnızca kötüye kullanımı incelemek için okunur.
 - **Silme:** Uygulamayı silmek, cihazdaki tüm PipPop verilerini siler.
 
-Sorular için: https://github.com/ozguryahsii/pippop/issues
+Sorular ve şikayetler için: destek@vibetag.net ya da https://github.com/ozguryahsii/pippop/issues
 
 ## English
 
@@ -66,4 +66,4 @@ has no servers.
   read only to look into abuse.
 - **Deletion:** Deleting the app deletes all PipPop data on the device.
 
-Questions: https://github.com/ozguryahsii/pippop/issues
+Questions and reports: destek@vibetag.net or https://github.com/ozguryahsii/pippop/issues
