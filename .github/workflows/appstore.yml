@@ -3,7 +3,8 @@ name: appstore
 # Signs the iPhone app and uploads it to App Store Connect (TestFlight).
 # It never submits anything for review. A run starts only when
 # .github/appstore-request changes on claude/ios-app; the first word in it
-# says what to do: "check" (read only) or "upload".
+# says what to do: "check" (read only), "upload", or "fill" (the store page,
+# from docs/appstore/listing.json).
 #
 # The key is in the repository's secrets: APPLE_API_KEY, APPLE_API_ISSUER,
 # APPLE_API_KEY_P8. Pull requests never run this.
@@ -30,9 +31,22 @@ jobs:
       - id: request
         run: |
           action=$(awk 'NR==1{print $1}' .github/appstore-request)
-          case "$action" in check|upload) ;; *) echo "::error::unknown request"; exit 1 ;; esac
+          case "$action" in check|upload|fill) ;; *) echo "::error::unknown request"; exit 1 ;; esac
           echo "action=$action" >> "$GITHUB_OUTPUT"
       - run: node scripts/appstore.mjs check
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+
+  fill:
+    name: Fill the store page
+    needs: check
+    if: needs.check.outputs.action == 'fill'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: node scripts/appstore.mjs fill
         env:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}

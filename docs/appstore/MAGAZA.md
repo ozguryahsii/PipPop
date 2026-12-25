@@ -1,5 +1,10 @@
 # PipPop'u App Store'a göndermek: kopyala-yapıştır listesi
 
+**Artık elle doldurmak gerekmiyor:** `.github/workflows/appstore.yml`,
+`listing.json`'daki metinleri mağaza sayfasına kendisi girer. Geçerli metinler
+`listing.json`'dadır; bu liste elle yapmak gerekirse diye duruyor. App Privacy
+sorusu (3. bölüm) ve incelemeye gönderme elle yapılır.
+
 Her alanın karşısındaki metni olduğu gibi kopyala. `<...>` olan yerleri sen
 doldur. Ekran görüntüleri bu klasörde: `docs/appstore/screenshots/`
 (1320 × 2868, 6.9" iPhone).
@@ -26,7 +31,8 @@ Subtitle: `Serverless encrypted messenger`
 ## 2. Pricing and Availability
 
 - Price: **Free (0)**
-- Availability: **All countries or regions**
+- Availability: tüm ülkeler, **Fransa hariç** (şifreleme formunda "Fransa: Hayır"
+  diyoruz; Fransa için ayrıca Fransız makamına şifreleme bildirimi gerekir)
 
 ## 3. App Privacy
 
@@ -126,7 +132,7 @@ https://github.com/ozguryahsii/pippop
 PipPop is a serverless, end-to-end encrypted messenger. There is no account server and no sign-in: on first launch the app asks for a password and creates the account on the device.
 
 How to test messaging (two devices needed, because there is no server):
-1. Install PipPop on two iPhones (or an iPhone and an iPad) on the same Wi-Fi and create an account on each (any password).
+1. Install PipPop on two iPhones on the same Wi-Fi and create an account on each (any password).
 2. On device A tap the token at the top left → "Copy my card", and send the card text to device B (e.g. AirDrop, Notes) — or on device B tap "+ Add contact" → "Scan QR code" and scan device A's QR code.
 3. On device B paste the card in "+ Add contact" and tap "Add". Device A immediately shows "Wants to add you as a contact" → "Accept".
 4. Now both can send texts, photos, voice messages, files and locations. On the same Wi-Fi messages arrive directly; elsewhere they go over the Tor network (the first Tor connection can take up to a minute).
