@@ -73,6 +73,21 @@ async function check() {
   const versions = await api(`/v1/apps/${app.id}/appStoreVersions?limit=10`);
   note("Store versions: " + (versions.data.map((v) => `${v.attributes.versionString} ${v.attributes.appVersionState || v.attributes.appStoreState}`).join(", ") || "none"));
   const builds = await api(`/v1/builds?filter[app]=${app.id}&sort=-uploadedDate&limit=5`);
+  const draft = versions.data[0];
+  if (draft) {
+    const b = (await api(`/v1/appStoreVersions/${draft.id}/build`).catch(() => ({}))).data;
+    note(`Build on the page: ${b ? `${b.attributes.version}, encryption ${b.attributes.usesNonExemptEncryption === null ? "not answered" : "answered"}` : "none"}`);
+    for (const l of (await api(`/v1/appStoreVersions/${draft.id}/appStoreVersionLocalizations`)).data) {
+      const shots = (await api(`/v1/appStoreVersionLocalizations/${l.id}/placements?filter[placementType]=APP_SCREENSHOT`)).data;
+      note(`Page ${l.attributes.locale}: description ${(l.attributes.description || "").length} characters, ${shots.length} screenshots`);
+    }
+    const review = (await api(`/v1/appStoreVersions/${draft.id}/appStoreReviewDetail`).catch(() => ({}))).data?.attributes || {};
+    note(`Copyright ${draft.attributes.copyright ? "set" : "MISSING"}, contact ${review.contactEmail && review.contactPhone ? "set" : "MISSING"}, notes ${(review.notes || "").length} characters`);
+  }
+  for (const i of (await api(`/v1/apps/${app.id}/appInfos`)).data) {
+    const d = (await api(`/v1/appInfos/${i.id}/ageRatingDeclaration`)).data.attributes;
+    note(`Age rating ${i.attributes.appStoreAgeRating}: ` + Object.entries(d).filter(([, v]) => v !== false && v !== "NONE").map(([k, v]) => `${k}=${v}`).join(", "));
+  }
   note("Newest builds: " + (builds.data.map((b) => `${b.attributes.version} ${b.attributes.processingState}`).join(", ") || "none"));
 }
 
@@ -134,7 +149,7 @@ async function fill() {
       const a = { subtitle: t.subtitle, privacyPolicyUrl: L.privacyPolicyUrl };
       const have = infoLocs.find((x) => x.attributes.locale === locale);
       if (have) await patch("appInfoLocalizations", have.id, a);
-      else await post("appInfoLocalizations", { locale, name: app.attributes.name, ...a }, { appInfo: one("appInfos", info.id) });
+      else await post("appInfoLocalizations", { locale, name: t.name || app.attributes.name, ...a }, { appInfo: one("appInfos", info.id) });
     });
     await step(`${locale}: description`, async () => {
       const a = { description: text(t.description), keywords: t.keywords, promotionalText: t.promotionalText, supportUrl: L.supportUrl, marketingUrl: L.marketingUrl };
