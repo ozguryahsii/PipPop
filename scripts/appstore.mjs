@@ -1,6 +1,7 @@
 // Talks to the App Store Connect API for .github/workflows/appstore.yml.
 //   node scripts/appstore.mjs check   reads the state of the app, changes nothing
 //   node scripts/appstore.mjs fill    fills the store page from docs/appstore/listing.json
+//   node scripts/appstore.mjs testers gives the newest build to the TestFlight groups
 // Nothing here submits the app for review.
 //
 // Needs APPLE_API_KEY (key id), APPLE_API_ISSUER and APPLE_API_KEY_P8 (the
@@ -146,7 +147,7 @@ async function fill() {
   const verLocs = await all(`/v1/appStoreVersions/${version.id}/appStoreVersionLocalizations`);
   for (const [locale, t] of Object.entries(L.locales)) {
     await step(`${locale}: subtitle and privacy policy`, async () => {
-      const a = { subtitle: t.subtitle, privacyPolicyUrl: L.privacyPolicyUrl };
+      const a = { ...(t.name && { name: t.name }), subtitle: t.subtitle, privacyPolicyUrl: L.privacyPolicyUrl };
       const have = infoLocs.find((x) => x.attributes.locale === locale);
       if (have) await patch("appInfoLocalizations", have.id, a);
       else await post("appInfoLocalizations", { locale, name: t.name || app.attributes.name, ...a }, { appInfo: one("appInfos", info.id) });
@@ -244,6 +245,30 @@ async function fill() {
   if (bad) process.exit(1);
 }
 
-const action = { check, fill }[process.argv[2]];
-if (!action) fail("usage: appstore.mjs check | fill");
+// Gives the newest build to the TestFlight groups below.
+async function testers() {
+  const groups = ["Ben", "Arkadaşlar"];
+  const app = (await api(`/v1/apps?filter[bundleId]=${BUNDLE}`)).data.find((x) => x.attributes.bundleId === BUNDLE);
+  if (!app) fail(`No app with ${BUNDLE} in App Store Connect`);
+  const b = (await api(`/v1/builds?filter[app]=${app.id}&sort=-uploadedDate&limit=1`)).data[0];
+  if (b?.attributes.processingState !== "VALID") fail("the newest build is not ready");
+  const have = (await all(`/v1/apps/${app.id}/betaGroups`)).filter((g) => groups.includes(g.attributes.name));
+  for (const name of groups) if (!have.some((g) => g.attributes.name === name)) console.log(`::error::no TestFlight group ${name}`);
+  for (const g of have) {
+    // A group that gets every build by itself refuses to be given one.
+    if (g.attributes.hasAccessToAllBuilds) { note(`${g.attributes.name}: gets every build`); continue; }
+    await send("POST", `/v1/betaGroups/${g.id}/relationships/builds`, { data: [{ type: "builds", id: b.id }] });
+    note(`${g.attributes.name}: has build ${b.attributes.version}`);
+  }
+  const detail = async () => (await api(`/v1/builds/${b.id}/buildBetaDetail`)).data.attributes;
+  // Friends outside the team: Apple wants each build handed in, and lets
+  // later builds of a version it has already seen through at once.
+  if ((await detail()).externalBuildState === "READY_FOR_BETA_SUBMISSION") await post("betaAppReviewSubmissions", undefined, { build: one("builds", b.id) });
+  const d = await detail();
+  note(`TestFlight: team ${d.internalBuildState}, friends ${d.externalBuildState}`);
+  if (have.length !== groups.length) process.exit(1);
+}
+
+const action = { check, fill, testers }[process.argv[2]];
+if (!action) fail("usage: appstore.mjs check | fill | testers");
 try { await action(); } catch (e) { fail(e.message); }

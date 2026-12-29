@@ -70,6 +70,7 @@
       ]
     },
     "en-US": {
+      "name": "PipPop – Secure Messenger",
       "subtitle": "Serverless encrypted messenger",
       "keywords": "messenger,encrypted,private,secure,chat,tor,serverless,end-to-end,privacy,anonymous,p2p,offline",
       "promotionalText": "No phone number, no server, no ads. Your messages are end-to-end encrypted and travel directly on the same Wi-Fi, or over Tor when you are apart.",
