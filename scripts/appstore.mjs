@@ -245,20 +245,23 @@ async function fill() {
   if (bad) process.exit(1);
 }
 
-// Gives the newest build to the TestFlight groups below.
+// Gives the newest build to the TestFlight groups that have an earlier build
+// of the same version: the ones the owner chose. Group names stay unprinted.
 async function testers() {
-  const groups = ["Ben", "Arkadaşlar"];
   const app = (await api(`/v1/apps?filter[bundleId]=${BUNDLE}`)).data.find((x) => x.attributes.bundleId === BUNDLE);
   if (!app) fail(`No app with ${BUNDLE} in App Store Connect`);
-  const b = (await api(`/v1/builds?filter[app]=${app.id}&sort=-uploadedDate&limit=1`)).data[0];
+  const [b, ...older] = (await api(`/v1/builds?filter[app]=${app.id}&sort=-uploadedDate&limit=10`)).data;
   if (b?.attributes.processingState !== "VALID") fail("the newest build is not ready");
-  const have = (await all(`/v1/apps/${app.id}/betaGroups`)).filter((g) => groups.includes(g.attributes.name));
-  for (const name of groups) if (!have.some((g) => g.attributes.name === name)) console.log(`::error::no TestFlight group ${name}`);
-  for (const g of have) {
-    // A group that gets every build by itself refuses to be given one.
-    if (g.attributes.hasAccessToAllBuilds) { note(`${g.attributes.name}: gets every build`); continue; }
+  let given = 0;
+  for (const g of await all(`/v1/apps/${app.id}/betaGroups`)) {
+    const kind = g.attributes.isInternalGroup ? "team group" : "friends group";
+    const has = (await all(`/v1/betaGroups/${g.id}/relationships/builds?limit=200`)).map((x) => x.id);
+    if (g.attributes.hasAccessToAllBuilds || has.includes(b.id)) { given++; note(`${kind}: already has build ${b.attributes.version}`); continue; }
+    const before = older.find((x) => has.includes(x.id));
+    if (!before) { note(`${kind}: has no earlier build, left alone`); continue; }
     await send("POST", `/v1/betaGroups/${g.id}/relationships/builds`, { data: [{ type: "builds", id: b.id }] });
-    note(`${g.attributes.name}: has build ${b.attributes.version}`);
+    given++;
+    note(`${kind}: had ${before.attributes.version}, now has ${b.attributes.version}`);
   }
   const detail = async () => (await api(`/v1/builds/${b.id}/buildBetaDetail`)).data.attributes;
   // Friends outside the team: Apple wants each build handed in, and lets
@@ -266,7 +269,7 @@ async function testers() {
   if ((await detail()).externalBuildState === "READY_FOR_BETA_SUBMISSION") await post("betaAppReviewSubmissions", undefined, { build: one("builds", b.id) });
   const d = await detail();
   note(`TestFlight: team ${d.internalBuildState}, friends ${d.externalBuildState}`);
-  if (have.length !== groups.length) process.exit(1);
+  if (!given) fail("no TestFlight group got the build");
 }
 
 const action = { check, fill, testers }[process.argv[2]];
