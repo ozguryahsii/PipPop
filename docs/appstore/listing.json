@@ -1,7 +1,7 @@
 {
   "version": "0.7.1",
   "categories": ["SOCIAL_NETWORKING", "UTILITIES"],
-  "excludedTerritories": ["FRA"],
+  "excludedTerritories": ["FRA", "CHN"],
   "privacyPolicyUrl": "https://github.com/ozguryahsii/pippop/blob/claude/epic-gates-oywy2s/PRIVACY.md",
   "supportUrl": "https://github.com/ozguryahsii/pippop/issues",
   "marketingUrl": "https://github.com/ozguryahsii/pippop",

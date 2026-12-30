@@ -211,7 +211,7 @@ async function fill() {
   });
   await step("Countries", async () => {
     const have = (await api(`/v1/apps/${app.id}/appAvailabilityV2`).catch(() => ({}))).data;
-    if (have) return "already set, left alone";
+    if (have) return leaveCountries(app, L.excludedTerritories);
     const territories = await all("/v1/territories?limit=200");
     const items = territories.map((t, i) => ({ type: "territoryAvailabilities", id: `\${t${i}}`, attributes: { available: !L.excludedTerritories.includes(t.id) }, relationships: { territory: one("territories", t.id) } }));
     await send("POST", "/v2/appAvailabilities", {
@@ -274,9 +274,21 @@ async function testers() {
   if (!given) fail("no TestFlight group got the build");
 }
 
+// Takes the app out of the listed countries where it is still offered.
+async function leaveCountries(app, excluded) {
+  const av = (await api(`/v1/apps/${app.id}/appAvailabilityV2`)).data;
+  const read = () => all(`/v2/appAvailabilities/${av.id}/territoryAvailabilities?include=territory&limit=200`);
+  const country = (x) => x.relationships.territory.data.id;
+  for (const x of await read())
+    if (excluded.includes(country(x)) && x.attributes.available) await patch("territoryAvailabilities", x.id, { available: false });
+  const open = (await read()).filter((x) => x.attributes.available).map(country);
+  if (open.some((c) => excluded.includes(c))) throw new Error("a country that was to be left is still on");
+  return `${open.length} countries, without ${excluded.join(", ")}`;
+}
+
 // Hands the prepared version to App Review. Release stays by hand.
 async function submit() {
-  const { version: wanted } = JSON.parse(readFileSync(new URL("../docs/appstore/listing.json", import.meta.url), "utf8"));
+  const { version: wanted, excludedTerritories } = JSON.parse(readFileSync(new URL("../docs/appstore/listing.json", import.meta.url), "utf8"));
   const app = (await api(`/v1/apps?filter[bundleId]=${BUNDLE}`)).data.find((x) => x.attributes.bundleId === BUNDLE);
   if (!app) fail(`No app with ${BUNDLE} in App Store Connect`);
   const v = (await api(`/v1/apps/${app.id}/appStoreVersions?limit=10`)).data.find((x) => x.attributes.versionString === wanted);
@@ -285,6 +297,7 @@ async function submit() {
   const newest = (await api(`/v1/builds?filter[app]=${app.id}&sort=-uploadedDate&limit=1`)).data[0];
   const b = (await api(`/v1/appStoreVersions/${v.id}/build`)).data;
   if (!b || b.id !== newest.id) fail("the page does not have the newest build");
+  note(await leaveCountries(app, excludedTerritories));
   const subs = await all(`/v1/reviewSubmissions?filter[app]=${app.id}&filter[platform]=IOS`);
   if (subs.some((x) => ["WAITING_FOR_REVIEW", "IN_REVIEW"].includes(x.attributes.state))) fail("already with Apple");
   const sub = subs.find((x) => x.attributes.state === "READY_FOR_REVIEW") || (await post("reviewSubmissions", { platform: "IOS" }, { app: one("apps", app.id) })).data;

@@ -31,7 +31,8 @@ Subtitle: `Serverless encrypted messenger`
 ## 2. Pricing and Availability
 
 - Price: **Free (0)**
-- Availability: tüm ülkeler, **Fransa hariç** (şifreleme formunda "Fransa: Hayır"
+- Availability: tüm ülkeler, **Fransa ve Çin hariç** (Çin, uçtan uca şifreli
+  mesajlaşma için resmî güvenlik değerlendirmesi belgesi istiyor; Fransa için: şifreleme formunda "Fransa: Hayır"
   diyoruz; Fransa için ayrıca Fransız makamına şifreleme bildirimi gerekir)
 
 ## 3. App Privacy
