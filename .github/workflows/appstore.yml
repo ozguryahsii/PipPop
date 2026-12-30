@@ -1,11 +1,12 @@
 name: appstore
 
 # Signs the iPhone app and uploads it to App Store Connect (TestFlight).
-# It never submits anything for review. A run starts only when
+# A run starts only when
 # .github/appstore-request changes on claude/ios-app; the first word in it
 # says what to do: "check" (read only), "upload", or "fill" (the store page,
 # from docs/appstore/listing.json), or "testers" (newest build to the
-# TestFlight groups).
+# TestFlight groups), or "submit" (hands the app to App Review; only on the
+# owner's word).
 #
 # The key is in the repository's secrets: APPLE_API_KEY, APPLE_API_ISSUER,
 # APPLE_API_KEY_P8. Pull requests never run this.
@@ -32,7 +33,7 @@ jobs:
       - id: request
         run: |
           action=$(awk 'NR==1{print $1}' .github/appstore-request)
-          case "$action" in check|upload|fill|testers) ;; *) echo "::error::unknown request"; exit 1 ;; esac
+          case "$action" in check|upload|fill|testers|submit) ;; *) echo "::error::unknown request"; exit 1 ;; esac
           echo "action=$action" >> "$GITHUB_OUTPUT"
       - run: node scripts/appstore.mjs check
         env:
@@ -41,9 +42,9 @@ jobs:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
 
   fill:
-    name: Store page or testers
+    name: Store page, testers or review
     needs: check
-    if: contains(fromJSON('["fill", "testers"]'), needs.check.outputs.action)
+    if: contains(fromJSON('["fill", "testers", "submit"]'), needs.check.outputs.action)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

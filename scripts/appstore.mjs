@@ -2,7 +2,8 @@
 //   node scripts/appstore.mjs check   reads the state of the app, changes nothing
 //   node scripts/appstore.mjs fill    fills the store page from docs/appstore/listing.json
 //   node scripts/appstore.mjs testers gives the newest build to the TestFlight groups
-// Nothing here submits the app for review.
+//   node scripts/appstore.mjs submit  hands the page and its build to App Review
+// Only "submit" sends the app for review, and only when the owner said so.
 //
 // Needs APPLE_API_KEY (key id), APPLE_API_ISSUER and APPLE_API_KEY_P8 (the
 // key itself) in the environment. The repository's logs are public: print
@@ -41,7 +42,8 @@ async function send(method, path, body) {
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
-    const why = (j.errors || []).map((e) => `${e.title} ${e.source?.pointer || ""}`).join("; ");
+    const why = (j.errors || []).map((e) => `${e.title} ${e.source?.pointer || ""}` +
+      Object.values(e.meta?.associatedErrors || {}).flat().map((x) => ` [${x.code}: ${x.detail || x.title}]`).join("")).join("; ");
     throw new Error(`Apple answered ${r.status} to ${method} ${path.split("?")[0].replace(/\/[0-9a-zA-Z=_-]{10,}(?=\/|$)/g, (m) => /\d/.test(m) ? "/…" : m)}: ${why}`);
   }
   return j;
@@ -272,6 +274,26 @@ async function testers() {
   if (!given) fail("no TestFlight group got the build");
 }
 
-const action = { check, fill, testers }[process.argv[2]];
-if (!action) fail("usage: appstore.mjs check | fill | testers");
+// Hands the prepared version to App Review. Release stays by hand.
+async function submit() {
+  const { version: wanted } = JSON.parse(readFileSync(new URL("../docs/appstore/listing.json", import.meta.url), "utf8"));
+  const app = (await api(`/v1/apps?filter[bundleId]=${BUNDLE}`)).data.find((x) => x.attributes.bundleId === BUNDLE);
+  if (!app) fail(`No app with ${BUNDLE} in App Store Connect`);
+  const v = (await api(`/v1/apps/${app.id}/appStoreVersions?limit=10`)).data.find((x) => x.attributes.versionString === wanted);
+  if (!v) fail(`no store version ${wanted}`);
+  if (v.attributes.releaseType !== "MANUAL") fail("the version would be released by itself");
+  const newest = (await api(`/v1/builds?filter[app]=${app.id}&sort=-uploadedDate&limit=1`)).data[0];
+  const b = (await api(`/v1/appStoreVersions/${v.id}/build`)).data;
+  if (!b || b.id !== newest.id) fail("the page does not have the newest build");
+  const subs = await all(`/v1/reviewSubmissions?filter[app]=${app.id}&filter[platform]=IOS`);
+  if (subs.some((x) => ["WAITING_FOR_REVIEW", "IN_REVIEW"].includes(x.attributes.state))) fail("already with Apple");
+  const sub = subs.find((x) => x.attributes.state === "READY_FOR_REVIEW") || (await post("reviewSubmissions", { platform: "IOS" }, { app: one("apps", app.id) })).data;
+  const items = await all(`/v1/reviewSubmissions/${sub.id}/items`);
+  if (!items.length) await post("reviewSubmissionItems", undefined, { reviewSubmission: one("reviewSubmissions", sub.id), appStoreVersion: one("appStoreVersions", v.id) });
+  await patch("reviewSubmissions", sub.id, { submitted: true });
+  note(`Handed in ${wanted}, build ${b.attributes.version}: ${(await api(`/v1/reviewSubmissions/${sub.id}`)).data.attributes.state}`);
+}
+
+const action = { check, fill, testers, submit }[process.argv[2]];
+if (!action) fail("usage: appstore.mjs check | fill | testers | submit");
 try { await action(); } catch (e) { fail(e.message); }
